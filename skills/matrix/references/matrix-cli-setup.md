@@ -18,12 +18,17 @@ matrix:
   base_url: "https://matrix.example.org"
   user_id: "@alice:example.org"
   api_token: ""
+  owner: "@bob:example.org"
 ```
 
 `base_url` is the actual homeserver client-API URL; `user_id` is the full Matrix
 ID. The access token must belong to this user and a device. These are strings;
 quote values in YAML. The CLI intentionally ignores per-directory configuration.
 Only HTTPS is accepted outside loopback tests.
+
+`owner` is optional and only needed for away mode (`message ask`). It is the
+Matrix ID of the person whose replies the agent accepts as answers; it must be
+a different account than `user_id`. Replies from anyone else are ignored.
 
 ## Create or provision a dedicated device
 

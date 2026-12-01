@@ -31,8 +31,11 @@ The importing environment needs the dependencies in the Matrix skill's
 `scripts\requirements.txt`; the CLI's separate bootstrap environment is not
 automatically used by another process. All public operations are asynchronous:
 `session_status()`, `session_login(password)`, `session_recover(recovery_key)`,
-`room_list()`, `message_read(room_id, limit=20)`, and
-`message_send(room_id, body)`. Their result dictionaries match the CLI.
+`room_list()`, `message_read(room_id, limit=20)`,
+`message_send(room_id, body)`,
+`message_ask(room_id, question, timeout_seconds=300, options=None, since=None)`,
+`away_on(room_id, timeout_minutes=5)`; `away_status()` and `away_off()` are
+synchronous. Their result dictionaries match the CLI.
 
 Only send when the user requested or approved the message. Keep passwords,
 tokens, recovery keys, and decrypted output out of logs. Constructor keyword

@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, TypeVar
 
@@ -23,8 +24,10 @@ from matrix_sdk_python._generated.matrix_sdk_base import EncryptionState
 
 from .config import ConfigError, MatrixConfig
 
-_CONFIG_FIELDS = ("base_url", "user_id", "api_token")
+_CONFIG_FIELDS = ("base_url", "user_id", "api_token", "owner")
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_ASK_MAX_SECONDS = 120 * 60
+_ASK_MAX_PAGES = 10
 _T = TypeVar("_T")
 
 
@@ -143,9 +146,15 @@ class MatrixClient:
         base_url: str | None = None,
         user_id: str | None = None,
         api_token: str | None = None,
+        owner: str | None = None,
     ) -> None:
         config = MatrixConfig("matrix")
-        overrides = {"base_url": base_url, "user_id": user_id, "api_token": api_token}
+        overrides = {
+            "base_url": base_url,
+            "user_id": user_id,
+            "api_token": api_token,
+            "owner": owner,
+        }
         for field, value in overrides.items():
             if value is not None and not isinstance(value, str):
                 raise MatrixError(f"Matrix config {field} must be a string.", 400)
@@ -186,6 +195,15 @@ class MatrixClient:
             not 33 <= ord(char) <= 126 for char in self.api_token
         ):
             raise MatrixError("The Matrix access token must contain printable ASCII only.", 400)
+        self.owner = settings["owner"].strip()
+        if self.owner and (
+            not self.owner.startswith("@")
+            or ":" not in self.owner
+            or any(char.isspace() for char in self.owner)
+        ):
+            raise MatrixError("owner must be a full Matrix ID, such as @bob:example.org.", 400)
+        if self.owner == self.user_id:
+            raise MatrixError("owner must be a different account than user_id.", 400)
         self.config_path = config.global_config_file()
         identity = hashlib.sha256(
             f"{self.base_url}\0{self.user_id}".encode("utf-8")
@@ -645,6 +663,270 @@ class MatrixClient:
             body = getattr(content, "caption", None) or getattr(content, "filename", None)
         return f"m.{name}", body if isinstance(body, str) else None
 
+    async def _parse_event(self, room: sdk.Room, event: Any) -> dict[str, Any] | None:
+        """Return a message item for a room message event, or ``None`` for other events."""
+        if not isinstance(event, dict):
+            raise MatrixError("Matrix homeserver returned an invalid message event.")
+        event_type = event.get("type")
+        if event_type not in ("m.room.message", "m.room.encrypted"):
+            return None
+        event_id = event.get("event_id")
+        if not isinstance(event_id, str):
+            raise MatrixError("Matrix message is missing its event ID.")
+        item: dict[str, Any] = {
+            "event_id": event_id,
+            "sender": event.get("sender"),
+            "timestamp": event.get("origin_server_ts"),
+            "encrypted": event_type == "m.room.encrypted",
+        }
+        if event_type == "m.room.message":
+            content = event.get("content")
+            if not isinstance(content, dict):
+                raise MatrixError("Matrix homeserver returned invalid message content.")
+            item["msgtype"] = content.get("msgtype")
+            item["body"] = content.get("body")
+            return item
+        decrypted = await room.load_or_fetch_event(event_id)
+        content = decrypted.content()
+        if not isinstance(content, sdk.TimelineEventContent.MESSAGE_LIKE):
+            return None
+        if isinstance(content.content, sdk.MessageLikeEventContent.ROOM_MESSAGE):
+            item["msgtype"], item["body"] = self._message_body(content.content.message_type)
+        elif isinstance(content.content, sdk.MessageLikeEventContent.ROOM_ENCRYPTED):
+            item["msgtype"] = "m.room.encrypted"
+            item["body"] = None
+            item["error"] = "Unable to decrypt this message with the available room keys."
+        else:
+            return None
+        return item
+
+    def _messages_page(self, room_id: str, cursor: str | None, limit: int) -> dict[str, Any]:
+        params: dict[str, Any] = {"dir": "b", "limit": limit}
+        if cursor:
+            params["from"] = cursor
+        path = (
+            "/_matrix/client/v3/rooms/"
+            + urllib.parse.quote(room_id, safe="")
+            + "/messages?"
+            + urllib.parse.urlencode(params)
+        )
+        page = self._request("GET", path)
+        if not isinstance(page.get("chunk"), list):
+            raise MatrixError("Matrix homeserver returned an invalid message page.")
+        return page
+
+    async def _messages_after(
+        self, room: sdk.Room, room_id: str, anchor: str | None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Messages newer than ``anchor``, oldest first, plus the newest event ID seen.
+
+        With ``anchor=None`` nothing is returned; only the newest event ID is reported.
+        """
+        newest: str | None = None
+        collected: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(_ASK_MAX_PAGES):
+            page = self._messages_page(room_id, cursor, 50)
+            for event in page["chunk"]:
+                if not isinstance(event, dict) or not isinstance(event.get("event_id"), str):
+                    raise MatrixError("Matrix homeserver returned an invalid message event.")
+                if newest is None:
+                    newest = event["event_id"]
+                if anchor is None or event["event_id"] == anchor:
+                    collected.reverse()
+                    return collected, newest
+                item = await self._parse_event(room, event)
+                if item is not None:
+                    collected.append(item)
+            cursor = page.get("end")
+            if not isinstance(cursor, str) or not cursor:
+                break
+        if anchor is None:
+            return [], newest
+        raise MatrixError(
+            "The question this reply belongs to is no longer within reach of the room history.",
+            404,
+            "Ask again without --since.",
+        )
+
+    @staticmethod
+    def _format_question(question: str, options: list[str]) -> str:
+        lines = [question.strip()]
+        if options:
+            lines.append("")
+            lines.extend(f"{number}. {option}" for number, option in enumerate(options, 1))
+            lines.append("")
+            lines.append("Reply with a number or your own answer.")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _match_choice(answer: str, options: list[str]) -> str | None:
+        text = answer.strip().rstrip(".").strip()
+        if text.isdigit() and 1 <= int(text) <= len(options):
+            return options[int(text) - 1]
+        for option in options:
+            if text.casefold() == option.strip().casefold():
+                return option
+        return None
+
+    def _require_owner(self) -> str:
+        if not self.owner:
+            raise MatrixError(
+                "Missing required config: owner",
+                400,
+                f"Set owner to the Matrix ID of the person who answers questions in {self.config_path}.",
+            )
+        return self.owner
+
+    async def message_ask(
+        self,
+        room_id: str,
+        question: str,
+        *,
+        timeout_seconds: float = 300,
+        options: list[str] | None = None,
+        since: str | None = None,
+        poll_seconds: float = 3.0,
+    ) -> dict[str, Any]:
+        """Send a question and wait for the owner's reply.
+
+        Only messages from the configured ``owner`` that arrive after the anchor
+        count as a reply. ``since`` reuses the anchor of an earlier question, so a
+        reminder also accepts a reply to the original question; when such a reply
+        already exists, the reminder is not sent.
+        """
+        if not question or not question.strip():
+            raise MatrixError("A non-empty question is required on stdin.", 400)
+        if not 0 < timeout_seconds <= _ASK_MAX_SECONDS:
+            raise MatrixError("The timeout must be between 1 and 120 minutes.", 400)
+        owner = self._require_owner()
+        options = [option.strip() for option in options or [] if option.strip()]
+        loop = asyncio.get_running_loop()
+
+        async def ask(native: sdk.Client) -> dict[str, Any]:
+            room = self._room(native, room_id)
+            state = await room.latest_encryption_state()
+            if state == EncryptionState.UNKNOWN:
+                raise MatrixError("Cannot determine the room's encryption state; question not sent.")
+
+            def answered(replies: list[dict[str, Any]], anchor: str | None) -> dict[str, Any] | None:
+                mine = [item for item in replies if item.get("sender") == owner and item.get("body")]
+                if not mine:
+                    return None
+                first = mine[0]
+                result: dict[str, Any] = {
+                    "room_id": room_id,
+                    "answered": True,
+                    "answer": first["body"],
+                    "sender": owner,
+                    "event_id": first["event_id"],
+                    "since": anchor,
+                }
+                if options:
+                    result["choice"] = self._match_choice(first["body"], options)
+                if len(mine) > 1:
+                    result["more_replies"] = [item["body"] for item in mine[1:]]
+                return result
+
+            anchor = since
+            if anchor:
+                found = answered((await self._messages_after(room, room_id, anchor))[0], anchor)
+                if found:
+                    found["question_sent"] = False
+                    return found
+            else:
+                anchor = (await self._messages_after(room, room_id, None))[1]
+            body = self._format_question(question, options)
+            try:
+                await asyncio.wait_for(
+                    room.send_raw(
+                        "m.room.message",
+                        json.dumps({"msgtype": "m.text", "body": body}, ensure_ascii=False),
+                    ),
+                    timeout=60,
+                )
+            except asyncio.TimeoutError as exc:
+                raise MatrixError(
+                    "Sending timed out; the delivery outcome is unknown.",
+                    504,
+                    "Check the room before retrying to avoid a duplicate question.",
+                ) from exc
+            if anchor is None:
+                anchor = (await self._messages_after(room, room_id, None))[1]
+
+            started = loop.time()
+            deadline = started + timeout_seconds
+            while True:
+                # Sync first so the room keys of new encrypted replies reach this device.
+                await native.sync_once_v2(sdk.SyncSettingsV2(timeout_ms=0, full_state=False))
+                found = answered((await self._messages_after(room, room_id, anchor))[0], anchor)
+                if found:
+                    found["question_sent"] = True
+                    return found
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return {
+                        "room_id": room_id,
+                        "answered": False,
+                        "question_sent": True,
+                        "since": anchor,
+                        "waited_seconds": round(loop.time() - started),
+                    }
+                await asyncio.sleep(min(poll_seconds, remaining))
+
+        return await self._execute(ask)
+
+    def _away_path(self) -> Path:
+        return self.config_path.parent / "away.json"
+
+    def away_status(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self._away_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"away": False}
+        except (OSError, ValueError) as exc:
+            raise MatrixError(f"Cannot read the away state in {self._away_path()}.") from exc
+        if not isinstance(data, dict) or not data.get("away"):
+            return {"away": False}
+        return {
+            "away": True,
+            "room_id": data.get("room_id"),
+            "timeout_minutes": data.get("timeout_minutes", 5),
+            "since": data.get("since"),
+        }
+
+    async def away_on(self, room_id: str, timeout_minutes: float = 5) -> dict[str, Any]:
+        if not 0 < timeout_minutes * 60 <= _ASK_MAX_SECONDS:
+            raise MatrixError("The timeout must be between 1 and 120 minutes.", 400)
+        self._require_owner()
+
+        async def check(native: sdk.Client) -> None:
+            self._room(native, room_id)
+
+        await self._execute(check)
+        state = {
+            "away": True,
+            "room_id": room_id,
+            "timeout_minutes": timeout_minutes,
+            "since": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        path = self._away_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(state), encoding="utf-8")
+        except OSError as exc:
+            raise MatrixError(f"Cannot write the away state to {path}.") from exc
+        return self.away_status()
+
+    def away_off(self) -> dict[str, Any]:
+        try:
+            self._away_path().unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise MatrixError(f"Cannot remove the away state {self._away_path()}.") from exc
+        return {"away": False}
+
     async def message_read(self, room_id: str, limit: int = 20) -> dict[str, Any]:
         if not 1 <= limit <= 100:
             raise MatrixError("Message limit must be between 1 and 100.", 400)
@@ -671,49 +953,9 @@ class MatrixClient:
                     raise MatrixError("Matrix homeserver returned an invalid message page.")
                 unread_in_page = False
                 for index, event in enumerate(chunk):
-                    if not isinstance(event, dict):
-                        raise MatrixError("Matrix homeserver returned an invalid message event.")
-                    event_type = event.get("type")
-                    if event_type not in ("m.room.message", "m.room.encrypted"):
+                    item = await self._parse_event(room, event)
+                    if item is None:
                         continue
-                    event_id = event.get("event_id")
-                    if not isinstance(event_id, str):
-                        raise MatrixError("Matrix message is missing its event ID.")
-                    item: dict[str, Any] = {
-                        "event_id": event_id,
-                        "sender": event.get("sender"),
-                        "timestamp": event.get("origin_server_ts"),
-                        "encrypted": event_type == "m.room.encrypted",
-                    }
-                    if event_type == "m.room.message":
-                        content = event.get("content")
-                        if not isinstance(content, dict):
-                            raise MatrixError("Matrix homeserver returned invalid message content.")
-                        item["msgtype"] = content.get("msgtype")
-                        item["body"] = content.get("body")
-                    else:
-                        decrypted = await room.load_or_fetch_event(event_id)
-                        content = decrypted.content()
-                        if (
-                            isinstance(content, sdk.TimelineEventContent.MESSAGE_LIKE)
-                            and isinstance(content.content, sdk.MessageLikeEventContent.ROOM_MESSAGE)
-                        ):
-                            item["msgtype"], item["body"] = self._message_body(
-                                content.content.message_type
-                            )
-                        elif (
-                            isinstance(content, sdk.TimelineEventContent.MESSAGE_LIKE)
-                            and isinstance(
-                                content.content, sdk.MessageLikeEventContent.ROOM_ENCRYPTED
-                            )
-                        ):
-                            item["msgtype"] = "m.room.encrypted"
-                            item["body"] = None
-                            item["error"] = (
-                                "Unable to decrypt this message with the available room keys."
-                            )
-                        else:
-                            continue
                     messages.append(item)
                     if len(messages) == limit:
                         unread_in_page = index + 1 < len(chunk)

@@ -13,6 +13,22 @@ def register(subparsers) -> None:
     read.add_argument("--limit", type=int, default=20, help="Maximum messages, from 1 to 100")
     send = actions.add_parser("send", help="Send a text message from stdin")
     send.add_argument("--room", required=True, help="Full Matrix room ID")
+    ask = actions.add_parser(
+        "ask", help="Send a question from stdin and wait for the owner's reply"
+    )
+    ask.add_argument("--room", help="Full Matrix room ID (default: the away room)")
+    ask.add_argument(
+        "--timeout",
+        type=float,
+        help="Minutes to wait, from 1 to 120 (default: the away timeout, else 5)",
+    )
+    ask.add_argument(
+        "--option", action="append", default=[], help="An answer option; repeat for each"
+    )
+    ask.add_argument(
+        "--since",
+        help="The 'since' value of an earlier unanswered question, to send a reminder",
+    )
 
 
 async def dispatch(args, client: MatrixClient):
@@ -22,4 +38,21 @@ async def dispatch(args, client: MatrixClient):
         if sys.stdin.isatty():
             raise MatrixError("Provide the message on stdin.", 400)
         return await client.message_send(args.room, sys.stdin.read())
+    if args.command == "ask":
+        if sys.stdin.isatty():
+            raise MatrixError("Provide the question on stdin.", 400)
+        away = client.away_status()
+        room_id = args.room or away.get("room_id")
+        if not room_id:
+            raise MatrixError(
+                "No room given.", 400, "Pass --room or turn on away mode with away on --room."
+            )
+        minutes = args.timeout if args.timeout is not None else away.get("timeout_minutes", 5)
+        return await client.message_ask(
+            room_id,
+            sys.stdin.read(),
+            timeout_seconds=float(minutes) * 60,
+            options=args.option,
+            since=args.since,
+        )
     raise MatrixError(f"Unknown message command: {args.command}", 400)

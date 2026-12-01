@@ -3,3 +3,5 @@ matrix:
   base_url: ""
   user_id: ""
   api_token: ""
+  # Matrix ID whose replies count as answers in away mode (optional)
+  owner: ""

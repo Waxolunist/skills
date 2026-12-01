@@ -105,6 +105,7 @@ skill's `SKILL.md`:
 - **matrix**: create `~/.config/matrix/config.yaml` from
   [`assets/example.matrix.yaml`](skills/matrix/assets/example.matrix.yaml), then run
   `python <skill_dir>/scripts/matrix session login` in an interactive terminal.
+  For away mode, also set `owner` to your own Matrix ID.
   See [the setup guide](skills/matrix/references/matrix-cli-setup.md). Updating
   the skill never touches this config or the encryption store.
 

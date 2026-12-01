@@ -510,6 +510,108 @@ def test_read_identifies_undecryptable_events(isolated_config, homeserver):
     assert "Unable to decrypt" in result["messages"][0]["error"]
 
 
+def _reply(state, room_id, sender, body, event_id):
+    event = state.message(event_id, room_id, body)
+    event["sender"] = sender
+    state.events[room_id].append(event)
+
+
+def test_ask_returns_only_the_owners_reply_after_the_question(isolated_config, homeserver):
+    state, base_url = homeserver
+    _reply(state, PLAIN, BOB, "an old message", "$old")
+    client = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN, owner=BOB)
+
+    async def exercise():
+        async def answer():
+            while not state.sent:
+                await asyncio.sleep(0.05)
+            _reply(state, PLAIN, "@eve:example.test", "1", "$stranger")
+            _reply(state, PLAIN, BOB, "2", "$answer")
+
+        reply = asyncio.create_task(answer())
+        result = await client.message_ask(
+            PLAIN, "Which one?", timeout_seconds=30, options=["Red", "Blue"], poll_seconds=0.1
+        )
+        await reply
+        return result
+
+    result = asyncio.run(exercise())
+    assert result["answered"] is True
+    assert result["answer"] == "2"
+    assert result["choice"] == "Blue"
+    assert result["event_id"] == "$answer"
+    assert result["since"] == "$old"
+    assert "1. Red\n2. Blue" in state.sent[0]["content"]["body"]
+
+
+def test_ask_times_out_and_reminder_accepts_reply_to_original(isolated_config, homeserver):
+    state, base_url = homeserver
+    client = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN, owner=BOB)
+    first = asyncio.run(client.message_ask(PLAIN, "Proceed?", timeout_seconds=0.3, poll_seconds=0.1))
+    assert first["answered"] is False
+    assert first["since"] == "$initial"
+
+    _reply(state, PLAIN, BOB, "yes", "$late")
+    reminder = asyncio.run(
+        client.message_ask(PLAIN, "Reminder: proceed?", timeout_seconds=1, since=first["since"])
+    )
+    assert reminder["answered"] is True
+    assert reminder["answer"] == "yes"
+    assert reminder["question_sent"] is False
+    assert len(state.sent) == 1
+
+
+def test_ask_decrypts_an_encrypted_reply(isolated_config, homeserver):
+    state, base_url = homeserver
+    state.two_users = True
+    alice = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN, owner=BOB)
+    bob = MatrixClient(base_url=base_url, user_id=BOB, api_token=BOB_TOKEN)
+
+    async def exchange():
+        await alice.room_list()
+        await bob.room_list()
+
+        async def answer():
+            while not state.sent:
+                await asyncio.sleep(0.05)
+            await bob.message_send(ENCRYPTED, "Go ahead")
+
+        reply = asyncio.create_task(answer())
+        result = await alice.message_ask(
+            ENCRYPTED, "May I deploy?", timeout_seconds=30, poll_seconds=0.1
+        )
+        await reply
+        return result
+
+    result = asyncio.run(exchange())
+    assert result["answered"] is True
+    assert result["answer"] == "Go ahead"
+    assert all(event["type"] == "m.room.encrypted" for event in state.sent)
+
+
+def test_ask_requires_an_owner(isolated_config, homeserver):
+    state, base_url = homeserver
+    client = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN)
+    with pytest.raises(MatrixError, match="owner"):
+        asyncio.run(client.message_ask(PLAIN, "Anyone?", timeout_seconds=1))
+    assert not state.sent
+
+
+def test_away_mode_is_persisted_until_turned_off(isolated_config, homeserver):
+    _, base_url = homeserver
+    client = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN, owner=BOB)
+    assert client.away_status() == {"away": False}
+    with pytest.raises(MatrixError, match="not joined"):
+        asyncio.run(client.away_on("!unknown:example.test"))
+    asyncio.run(client.away_on(PLAIN, 10))
+    status = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN).away_status()
+    assert status["away"] is True
+    assert status["room_id"] == PLAIN
+    assert status["timeout_minutes"] == 10
+    assert client.away_off() == {"away": False}
+    assert client.away_status() == {"away": False}
+
+
 def test_real_sdk_reports_recovery_failure_without_secrets(isolated_config, homeserver):
     _, base_url = homeserver
     client = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN)

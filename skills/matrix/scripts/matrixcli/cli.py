@@ -9,9 +9,9 @@ import json
 from utf8_io import ensure_utf8_stdio
 
 from .client import MatrixClient, MatrixError
-from .commands import message, room, session
+from .commands import away, message, room, session
 
-_COMMANDS = {"room": room, "message": message, "session": session}
+_COMMANDS = {"room": room, "message": message, "session": session, "away": away}
 
 
 class _JsonArgumentParser(argparse.ArgumentParser):
