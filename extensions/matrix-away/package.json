@@ -1,0 +1,80 @@
+{
+  "name": "matrix-away",
+  "displayName": "Matrix Away Mode",
+  "description": "Status bar switch for the matrix skill's away mode: agents ask their questions over Matrix while you're not at the keyboard.",
+  "version": "0.1.0",
+  "publisher": "waxolunist",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Waxolunist/skills.git",
+    "directory": "extensions/matrix-away"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "matrixAway.toggle",
+        "title": "Toggle Away Mode",
+        "category": "Matrix"
+      },
+      {
+        "command": "matrixAway.turnOn",
+        "title": "Turn Away Mode On",
+        "category": "Matrix"
+      },
+      {
+        "command": "matrixAway.turnOff",
+        "title": "Turn Away Mode Off",
+        "category": "Matrix"
+      }
+    ],
+    "configuration": {
+      "title": "Matrix Away Mode",
+      "properties": {
+        "matrixAway.roomId": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Full Matrix room ID for questions, for example `!abc:example.org`. When empty, the only joined room is used, or you pick one from a list."
+        },
+        "matrixAway.timeoutMinutes": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 120,
+          "description": "Minutes an agent waits for your reply to each question."
+        },
+        "matrixAway.pythonPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Python 3.10+ used to run the matrix CLI. When empty, `python` on Windows and `python3` elsewhere."
+        },
+        "matrixAway.cliPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the matrix skill's `scripts/matrix` file. When empty, `~/.agents/skills/matrix/scripts/matrix`."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "test": "npm run compile && node --test \"out/test/*.test.js\"",
+    "package": "npm run compile && vsce package --skip-license"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "^5.4.0"
+  }
+}

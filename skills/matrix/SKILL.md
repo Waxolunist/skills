@@ -80,6 +80,11 @@ name, or the only room from `room list`; if there are several, ask which one
 before they leave. When they say they are back, run `away off`. The state is
 saved, so it also applies to other sessions and sub-agents.
 
+**After every finished task**, check `away status` again. If away mode is on,
+send a short completion report to its configured room with `message send`.
+Include the outcome, validation results, and any assumptions or blockers.
+Enabling away mode authorizes these reports; keep credentials and secrets out.
+
 **Before asking any question**, run `away status`. If `away` is false, ask in
 chat as usual. If it is true:
 

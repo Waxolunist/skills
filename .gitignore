@@ -5,6 +5,8 @@ __pycache__/
 venv/
 node_modules/
 skills-list.txt
+extensions/*/out/
+*.vsix
 
 # Local skill config and secrets must never be committed
 config.yaml

@@ -28,6 +28,12 @@ installs, Claude Code plugins, manual installs and troubleshooting.
 | --- | --- | --- |
 | [matrix](skills/matrix/SKILL.md) | List joined Matrix rooms, read recent messages and send text in plain or end-to-end encrypted rooms. Away mode: while you're not at the keyboard, the agent asks its questions over Matrix and waits for your reply (5 minutes by default). Includes device login and key-backup recovery. | Python 3.10+ (dependencies install themselves on first run) |
 
+## VS Code extensions
+
+| Extension | Description |
+| --- | --- |
+| [matrix-away](extensions/matrix-away/README.md) | Status bar switch (Available / Away) for the matrix skill's away mode. See [INSTALL.md](INSTALL.md#vs-code-extension-matrix-away) to install it. |
+
 ## Repository layout
 
 ```text
@@ -35,6 +41,7 @@ skills/<name>/SKILL.md        Skill definition (frontmatter + instructions)
 skills/<name>/scripts/        Executables and tests the skill uses
 skills/<name>/references/     Detailed docs loaded on demand
 skills/<name>/assets/         Templates and example files
+extensions/<name>/            VS Code extensions that support a skill
 .claude-plugin/marketplace.json  Claude Code plugin marketplace manifest
 tools/validate_skills.py      Spec and consistency checks, run in CI
 ```

@@ -109,6 +109,45 @@ skill's `SKILL.md`:
   See [the setup guide](skills/matrix/references/matrix-cli-setup.md). Updating
   the skill never touches this config or the encryption store.
 
+### Global instructions for Matrix away mode
+
+To make agents check away mode before asking a question, copy this prompt into
+the user-level instructions file or settings supported by each agent you use:
+
+```text
+## Away mode
+
+Before asking the user a question or waiting for their decision, resolve the
+installed Matrix skill directory and run its scripts/matrix CLI with
+`away status`. If `away` is true, load the Matrix skill and follow its
+"Away mode" section instead of asking in chat. If the user says they are away
+or back, load the Matrix skill and turn away mode on or off. If the status
+check fails, report the error rather than assuming away mode is off.
+After every finished task, check away status again. If away mode is on, send
+a short completion report to its configured room using the Matrix skill,
+including the outcome, validation results, and any assumptions or blockers.
+```
+
+Installing the skill does not automatically install these global instructions.
+Host approval prompts still require approval through the host.
+
+### VS Code extension: matrix-away
+
+The [matrix-away](extensions/matrix-away/README.md) extension adds a status bar
+switch for away mode. It isn't on the Marketplace; build and install it from a
+clone (Node.js 20+):
+
+```bash
+cd extensions/matrix-away
+npm ci
+npm run package
+code --install-extension matrix-away-0.1.0.vsix
+```
+
+Each CI run also uploads the `.vsix` as the `matrix-away-vsix` artifact. To
+update, pull the repository and repeat the steps; the version in the file name
+follows `package.json`.
+
 ## Troubleshooting
 
 - **Agent does not see the skill**: restart the agent session; most agents load
