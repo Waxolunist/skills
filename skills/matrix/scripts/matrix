@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Self-bootstrapping entry point for the Matrix messaging skill."""
+
+import os
+import sys
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, SCRIPT_DIR)
+
+import version_guard
+
+version_guard.require("matrix")
+
+
+def _deps_available():
+    import importlib
+    import importlib.metadata
+
+    try:
+        for name in ("yaml", "matrix_sdk_python"):
+            importlib.import_module(name)
+        return importlib.metadata.version("matrix-sdk-python") == "0.18.0"
+    except (ImportError, importlib.metadata.PackageNotFoundError):
+        return False
+
+
+def _pip_install(python_exe):
+    import subprocess
+
+    sys.stderr.write("matrix: installing dependencies (one-time setup)...\n")
+    subprocess.check_call(
+        [
+            python_exe,
+            "-m",
+            "pip",
+            "install",
+            "--quiet",
+            "--disable-pip-version-check",
+            "-r",
+            os.path.join(SCRIPT_DIR, "requirements.txt"),
+        ],
+        stdout=sys.stderr,
+    )
+
+
+def _venv_dir(venv_bootstrap):
+    root = os.environ.get("MATRIX_CLI_VENV_ROOT")
+    if not root:
+        if os.name == "nt":
+            base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        else:
+            base = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+                os.path.expanduser("~"), ".cache"
+            )
+        root = os.path.join(base, "matrix-skill", "venvs")
+    return os.path.join(root, "matrix-" + venv_bootstrap.platform_tag())
+
+
+def _bootstrap():
+    if _deps_available():
+        return
+    if os.environ.get("MATRIX_CLI_NO_BOOTSTRAP") == "1":
+        sys.stderr.write(
+            "matrix: dependencies are missing; install them with: "
+            + sys.executable
+            + " -m pip install -r "
+            + os.path.join(SCRIPT_DIR, "requirements.txt")
+            + "\n"
+        )
+        sys.exit(1)
+
+    import venv_bootstrap
+
+    venv_dir = _venv_dir(venv_bootstrap)
+    venv_python = venv_bootstrap.venv_python(venv_dir)
+    requirements = os.path.join(SCRIPT_DIR, "requirements.txt")
+    if os.environ.get("MATRIX_CLI_BOOTSTRAPPED") == "1":
+        _pip_install(sys.executable)
+        if not _deps_available():
+            sys.stderr.write("matrix: dependencies are unavailable after installation.\n")
+            sys.exit(1)
+        venv_bootstrap.mark_healthy(venv_dir, requirements)
+        return
+    if not venv_bootstrap.is_venv_healthy(venv_dir, requirements):
+        venv_bootstrap.rebuild_venv(venv_dir, requirements, "matrix", _pip_install)
+
+    env = dict(os.environ, MATRIX_CLI_BOOTSTRAPPED="1")
+    argv = [venv_python, os.path.abspath(__file__)] + sys.argv[1:]
+    if os.name == "nt":
+        import subprocess
+
+        env.setdefault("PYTHONUTF8", "1")
+        process = subprocess.Popen(argv, env=env)
+        while True:
+            try:
+                sys.exit(process.wait())
+            except KeyboardInterrupt:
+                pass
+    os.execve(venv_python, argv, env)
+
+
+_bootstrap()
+
+from matrixcli.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())

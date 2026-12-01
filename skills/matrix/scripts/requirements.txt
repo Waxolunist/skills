@@ -1,0 +1,2 @@
+PyYAML>=6.0
+matrix-sdk-python==0.18.0

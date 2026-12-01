@@ -1,0 +1,44 @@
+"""JSON command-line interface for Matrix messaging."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+
+from utf8_io import ensure_utf8_stdio
+
+from .client import MatrixClient, MatrixError
+from .commands import message, room, session
+
+_COMMANDS = {"room": room, "message": message, "session": session}
+
+
+class _JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise MatrixError(message, 400)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = _JsonArgumentParser(prog="matrix", description="Matrix messaging")
+    subparsers = parser.add_subparsers(dest="domain", required=True)
+    for module in _COMMANDS.values():
+        module.register(subparsers)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio()
+    try:
+        args = _build_parser().parse_args(argv)
+        client = MatrixClient()
+        result = asyncio.run(_COMMANDS[args.domain].dispatch(args, client))
+    except MatrixError as exc:
+        print(json.dumps(exc.to_dict(), ensure_ascii=False))
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

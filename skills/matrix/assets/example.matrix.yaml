@@ -1,0 +1,5 @@
+# Standalone Matrix skill config: ~/.config/matrix/config.yaml
+matrix:
+  base_url: ""
+  user_id: ""
+  api_token: ""

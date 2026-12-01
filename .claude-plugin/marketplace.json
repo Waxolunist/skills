@@ -1,0 +1,20 @@
+{
+  "name": "waxolunist-skills",
+  "owner": {
+    "name": "Christian Sterzl",
+    "email": "christian.sterzl@gmail.com"
+  },
+  "metadata": {
+    "description": "Agent Skills by Christian Sterzl",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "matrix",
+      "description": "Matrix messaging: list rooms, read and send messages in plain or end-to-end encrypted rooms.",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/matrix"]
+    }
+  ]
+}

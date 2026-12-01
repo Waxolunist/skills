@@ -1,0 +1,1 @@
+"""Matrix CLI command registration."""
