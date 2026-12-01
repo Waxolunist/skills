@@ -1,6 +1,6 @@
 # Matrix Away Mode
 
-A status bar switch for the [matrix skill](https://github.com/Waxolunist/skills/blob/main/skills/matrix/SKILL.md)'s away
+A switch for the [matrix skill](https://github.com/Waxolunist/skills/blob/main/skills/matrix/SKILL.md)'s away
 mode. When away mode is on, agents send their questions to a Matrix room and
 wait for your reply instead of asking in chat.
 
@@ -12,6 +12,25 @@ The switch runs the skill's own `away on` and `away off` commands, and it reads
 VS Code window and agent sees the same state. The commands are also available in
 the Command Palette as **Matrix: Toggle Away Mode**, **Matrix: Turn Away Mode On**
 and **Matrix: Turn Away Mode Off**.
+
+## Where the switch appears
+
+| Place | Window | Setup |
+| --- | --- | --- |
+| Status bar | Editor window | None |
+| Status area under the chat input | Editor and Agents window | None |
+| Title bar, before the right toolbar | Agents window | Allow the proposed API (see below) |
+
+The Agents window has no status bar. Its title bar menu (`agents/titleBar`)
+is a proposed VS Code API, which is why this extension can't go on the
+Marketplace. To let VS Code load it, add this entry to `~/.vscode/argv.json`
+(**Preferences: Configure Runtime Arguments**) and fully restart VS Code:
+
+```jsonc
+"enable-proposed-api": ["waxolunist.matrix-away"]
+```
+
+Without this entry, the button under the chat input still works.
 
 ## Requirements
 

@@ -32,7 +32,7 @@ installs, Claude Code plugins, manual installs and troubleshooting.
 
 | Extension | Description |
 | --- | --- |
-| [matrix-away](extensions/matrix-away/README.md) | Status bar switch (Available / Away) for the matrix skill's away mode. See [INSTALL.md](INSTALL.md#vs-code-extension-matrix-away) to install it. |
+| [matrix-away](extensions/matrix-away/README.md) | Away-mode switch (Available / Away) for the matrix skill, in the status bar, the chat input and the Agents window title bar. See [INSTALL.md](INSTALL.md#vs-code-extension-matrix-away) to install it. |
 
 ## Repository layout
 

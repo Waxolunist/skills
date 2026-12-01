@@ -44,6 +44,8 @@ function render(): void {
     return;
   }
   const state = readState();
+  // Drives the title bar and chat input buttons, which only exist as menu items.
+  void vscode.commands.executeCommand("setContext", "matrixAway.isAway", state.away);
   const tooltip = new vscode.MarkdownString();
   if (state.away) {
     item.text = "$(bell-dot) Away";

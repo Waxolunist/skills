@@ -133,16 +133,21 @@ Host approval prompts still require approval through the host.
 
 ### VS Code extension: matrix-away
 
-The [matrix-away](extensions/matrix-away/README.md) extension adds a status bar
-switch for away mode. It isn't on the Marketplace; build and install it from a
-clone (Node.js 20+):
+The [matrix-away](extensions/matrix-away/README.md) extension adds a switch for
+away mode. It appears in the status bar, under the chat input, and in the Agents
+window title bar. It isn't on the Marketplace; build and install it from a clone
+(Node.js 22+):
 
 ```bash
 cd extensions/matrix-away
 npm ci
 npm run package
-code --install-extension matrix-away-0.1.0.vsix
+code --install-extension matrix-away-0.2.0.vsix
 ```
+
+The Agents window title bar button uses a proposed API. Add
+`"enable-proposed-api": ["waxolunist.matrix-away"]` to `~/.vscode/argv.json`
+and fully restart VS Code. Without it, use the button under the chat input.
 
 Each CI run also uploads the `.vsix` as the `matrix-away-vsix` artifact. To
 update, pull the repository and repeat the steps; the version in the file name

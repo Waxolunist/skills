@@ -1,8 +1,8 @@
 {
   "name": "matrix-away",
   "displayName": "Matrix Away Mode",
-  "description": "Status bar switch for the matrix skill's away mode: agents ask their questions over Matrix while you're not at the keyboard.",
-  "version": "0.1.0",
+  "description": "Switch for the matrix skill's away mode in the status bar, the Agents window title bar and the chat input: agents ask their questions over Matrix while you're not at the keyboard.",
+  "version": "0.2.0",
   "publisher": "waxolunist",
   "license": "MIT",
   "repository": {
@@ -19,6 +19,14 @@
   "activationEvents": [
     "onStartupFinished"
   ],
+  "capabilities": {
+    "agentsWindow": {
+      "supported": true
+    }
+  },
+  "enabledApiProposals": [
+    "contribTitleBar"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
@@ -30,14 +38,42 @@
       {
         "command": "matrixAway.turnOn",
         "title": "Turn Away Mode On",
-        "category": "Matrix"
+        "shortTitle": "Available",
+        "category": "Matrix",
+        "icon": "$(bell)"
       },
       {
         "command": "matrixAway.turnOff",
         "title": "Turn Away Mode Off",
-        "category": "Matrix"
+        "shortTitle": "Away",
+        "category": "Matrix",
+        "icon": "$(bell-dot)"
       }
     ],
+    "menus": {
+      "agents/titleBar": [
+        {
+          "command": "matrixAway.turnOn",
+          "when": "!matrixAway.isAway",
+          "group": "navigation"
+        },
+        {
+          "command": "matrixAway.turnOff",
+          "when": "matrixAway.isAway",
+          "group": "navigation"
+        }
+      ],
+      "chat/input/status": [
+        {
+          "command": "matrixAway.turnOn",
+          "when": "!matrixAway.isAway"
+        },
+        {
+          "command": "matrixAway.turnOff",
+          "when": "matrixAway.isAway"
+        }
+      ]
+    },
     "configuration": {
       "title": "Matrix Away Mode",
       "properties": {
