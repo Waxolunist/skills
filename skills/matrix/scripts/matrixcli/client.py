@@ -631,32 +631,36 @@ class MatrixClient:
 
         async def send(native: sdk.Client) -> dict[str, Any]:
             room = self._room(native, room_id)
-            state = await room.latest_encryption_state()
-            if state == EncryptionState.UNKNOWN:
-                raise MatrixError("Cannot determine the room's encryption state; message not sent.")
-            try:
-                await asyncio.wait_for(
-                    room.send_raw(
-                        "m.room.message",
-                        json.dumps({"msgtype": "m.text", "body": body}, ensure_ascii=False),
-                    ),
-                    timeout=60,
-                )
-            except asyncio.TimeoutError as exc:
-                raise MatrixError(
-                    "Sending timed out; the delivery outcome is unknown.",
-                    504,
-                    "Check the room before retrying to avoid a duplicate message.",
-                ) from exc
+            state = await self._send_text(room, body)
             return {"room_id": room_id, "sent": True, "encrypted": state == EncryptionState.ENCRYPTED}
 
         return await self._execute(send)
+
+    async def _send_text(self, room: sdk.Room, body: str) -> EncryptionState:
+        state = await room.latest_encryption_state()
+        if state == EncryptionState.UNKNOWN:
+            raise MatrixError("Cannot determine the room's encryption state; message not sent.")
+        try:
+            await asyncio.wait_for(
+                room.send_raw(
+                    "m.room.message",
+                    json.dumps({"msgtype": "m.text", "body": body}, ensure_ascii=False),
+                ),
+                timeout=60,
+            )
+        except asyncio.TimeoutError as exc:
+            raise MatrixError(
+                "Sending timed out; the delivery outcome is unknown.",
+                504,
+                "Check the room before retrying to avoid a duplicate message.",
+            ) from exc
+        return state
 
     @staticmethod
     def _message_body(message_type: sdk.MessageType) -> tuple[str, str | None]:
         if isinstance(message_type, sdk.MessageType.OTHER):
             return message_type.msgtype, message_type.body
-        name = type(message_type).__name__.lower()
+        name = type(message_type).__name__.rsplit(".", 1)[-1].lower()
         content = getattr(message_type, "content", None)
         body = getattr(content, "body", None)
         if body is None:
@@ -685,6 +689,11 @@ class MatrixClient:
                 raise MatrixError("Matrix homeserver returned invalid message content.")
             item["msgtype"] = content.get("msgtype")
             item["body"] = content.get("body")
+            relation = content.get("m.relates_to", {})
+            if isinstance(relation, dict):
+                reply = relation.get("m.in_reply_to", {})
+                if isinstance(reply, dict) and isinstance(reply.get("event_id"), str):
+                    item["in_reply_to"] = reply["event_id"]
             return item
         decrypted = await room.load_or_fetch_event(event_id)
         content = decrypted.content()
@@ -692,6 +701,8 @@ class MatrixClient:
             return None
         if isinstance(content.content, sdk.MessageLikeEventContent.ROOM_MESSAGE):
             item["msgtype"], item["body"] = self._message_body(content.content.message_type)
+            if content.content.in_reply_to_event_id:
+                item["in_reply_to"] = content.content.in_reply_to_event_id
         elif isinstance(content.content, sdk.MessageLikeEventContent.ROOM_ENCRYPTED):
             item["msgtype"] = "m.room.encrypted"
             item["body"] = None
@@ -721,6 +732,7 @@ class MatrixClient:
         """Messages newer than ``anchor``, oldest first, plus the newest event ID seen.
 
         With ``anchor=None`` nothing is returned; only the newest event ID is reported.
+        An empty anchor reads from the beginning of a previously empty room.
         """
         newest: str | None = None
         collected: list[dict[str, Any]] = []
@@ -740,6 +752,9 @@ class MatrixClient:
                     collected.append(item)
             cursor = page.get("end")
             if not isinstance(cursor, str) or not cursor:
+                if anchor == "":
+                    collected.reverse()
+                    return collected, newest
                 break
         if anchor is None:
             return [], newest
@@ -788,93 +803,35 @@ class MatrixClient:
         since: str | None = None,
         poll_seconds: float = 3.0,
     ) -> dict[str, Any]:
-        """Send a question and wait for the owner's reply.
+        """Send a routed question and wait through the shared account-wide poller."""
+        from .replies import wait_for_reply
 
-        Only messages from the configured ``owner`` that arrive after the anchor
-        count as a reply. ``since`` reuses the anchor of an earlier question, so a
-        reminder also accepts a reply to the original question; when such a reply
-        already exists, the reminder is not sent.
-        """
         if not question or not question.strip():
             raise MatrixError("A non-empty question is required on stdin.", 400)
-        if not 0 < timeout_seconds <= _ASK_MAX_SECONDS:
-            raise MatrixError("The timeout must be between 1 and 120 minutes.", 400)
-        owner = self._require_owner()
         options = [option.strip() for option in options or [] if option.strip()]
-        loop = asyncio.get_running_loop()
+        result = await wait_for_reply(
+            self, room_id, self._format_question(question, options),
+            timeout_seconds=timeout_seconds, since=since, poll_seconds=poll_seconds,
+        )
+        if result["answered"] and options:
+            result["choice"] = self._match_choice(result["answer"], options)
+        return result
 
-        async def ask(native: sdk.Client) -> dict[str, Any]:
-            room = self._room(native, room_id)
-            state = await room.latest_encryption_state()
-            if state == EncryptionState.UNKNOWN:
-                raise MatrixError("Cannot determine the room's encryption state; question not sent.")
+    async def message_finish(
+        self, room_id: str, body: str, *, session_id: str,
+        timeout_seconds: float = 300, poll_seconds: float = 3.0,
+    ) -> dict[str, Any]:
+        """Report completion and keep this agent available for a follow-up."""
+        from .replies import wait_for_reply
 
-            def answered(replies: list[dict[str, Any]], anchor: str | None) -> dict[str, Any] | None:
-                mine = [item for item in replies if item.get("sender") == owner and item.get("body")]
-                if not mine:
-                    return None
-                first = mine[0]
-                result: dict[str, Any] = {
-                    "room_id": room_id,
-                    "answered": True,
-                    "answer": first["body"],
-                    "sender": owner,
-                    "event_id": first["event_id"],
-                    "since": anchor,
-                }
-                if options:
-                    result["choice"] = self._match_choice(first["body"], options)
-                if len(mine) > 1:
-                    result["more_replies"] = [item["body"] for item in mine[1:]]
-                return result
-
-            anchor = since
-            if anchor:
-                found = answered((await self._messages_after(room, room_id, anchor))[0], anchor)
-                if found:
-                    found["question_sent"] = False
-                    return found
-            else:
-                anchor = (await self._messages_after(room, room_id, None))[1]
-            body = self._format_question(question, options)
-            try:
-                await asyncio.wait_for(
-                    room.send_raw(
-                        "m.room.message",
-                        json.dumps({"msgtype": "m.text", "body": body}, ensure_ascii=False),
-                    ),
-                    timeout=60,
-                )
-            except asyncio.TimeoutError as exc:
-                raise MatrixError(
-                    "Sending timed out; the delivery outcome is unknown.",
-                    504,
-                    "Check the room before retrying to avoid a duplicate question.",
-                ) from exc
-            if anchor is None:
-                anchor = (await self._messages_after(room, room_id, None))[1]
-
-            started = loop.time()
-            deadline = started + timeout_seconds
-            while True:
-                # Sync first so the room keys of new encrypted replies reach this device.
-                await native.sync_once_v2(sdk.SyncSettingsV2(timeout_ms=0, full_state=False))
-                found = answered((await self._messages_after(room, room_id, anchor))[0], anchor)
-                if found:
-                    found["question_sent"] = True
-                    return found
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    return {
-                        "room_id": room_id,
-                        "answered": False,
-                        "question_sent": True,
-                        "since": anchor,
-                        "waited_seconds": round(loop.time() - started),
-                    }
-                await asyncio.sleep(min(poll_seconds, remaining))
-
-        return await self._execute(ask)
+        if not session_id or not session_id.strip():
+            raise MatrixError("A stable, non-empty session ID is required.", 400)
+        if not self.away_status()["away"]:
+            raise MatrixError("Away mode is off; no completion report was sent.", 409)
+        return await wait_for_reply(
+            self, room_id, body, session=session_id,
+            timeout_seconds=timeout_seconds, poll_seconds=poll_seconds,
+        )
 
     def _away_path(self) -> Path:
         return self.config_path.parent / "away.json"

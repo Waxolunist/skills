@@ -29,6 +29,11 @@ def register(subparsers) -> None:
         "--since",
         help="The 'since' value of an earlier unanswered question, to send a reminder",
     )
+    finish = actions.add_parser(
+        "finish", help="Send a completion report and listen for five minutes"
+    )
+    finish.add_argument("--room", help="Full Matrix room ID (default: the away room)")
+    finish.add_argument("--session", required=True, help="Stable, unique agent session ID")
 
 
 async def dispatch(args, client: MatrixClient):
@@ -38,6 +43,15 @@ async def dispatch(args, client: MatrixClient):
         if sys.stdin.isatty():
             raise MatrixError("Provide the message on stdin.", 400)
         return await client.message_send(args.room, sys.stdin.read())
+    if args.command == "finish":
+        if sys.stdin.isatty():
+            raise MatrixError("Provide the completion report on stdin.", 400)
+        room_id = args.room or client.away_status().get("room_id")
+        if not room_id:
+            raise MatrixError("No away room configured.", 400, "Turn on away mode first.")
+        return await client.message_finish(
+            room_id, sys.stdin.read(), session_id=args.session
+        )
     if args.command == "ask":
         if sys.stdin.isatty():
             raise MatrixError("Provide the question on stdin.", 400)

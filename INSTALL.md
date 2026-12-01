@@ -126,6 +126,10 @@ check fails, report the error rather than assuming away mode is off.
 After every finished task, check away status again. If away mode is on, send
 a short completion report to its configured room using the Matrix skill,
 including the outcome, validation results, and any assumptions or blockers.
+Use `message finish --session <current-agent-session-id>` and keep the agent
+turn open for its five-minute follow-up wait. Handle task-related additions
+or corrections, then report and wait again. Follow the skill's shared-room
+routing rules; do not launch a separate or detached listener per agent.
 ```
 
 Installing the skill does not automatically install these global instructions.

@@ -34,11 +34,16 @@ automatically used by another process. All public operations are asynchronous:
 `room_list()`, `message_read(room_id, limit=20)`,
 `message_send(room_id, body)`,
 `message_ask(room_id, question, timeout_seconds=300, options=None, since=None)`,
+`message_finish(room_id, body, session_id=unique_agent_session_id, timeout_seconds=300)`,
 `away_on(room_id, timeout_minutes=5)`; `away_status()` and `away_off()` are
 synchronous. Their result dictionaries match the CLI.
 
 Only send when the user requested or approved the message. Keep passwords,
 tokens, recovery keys, and decrypted output out of logs. Constructor keyword
 arguments can override the file for tests. The client uses and locks the same
-per-account persistent device store as the CLI; do not run concurrent work
-against the same device from another client or process.
+per-account persistent device store as the CLI. Questions and completion waits
+coordinate through the shared reply queue and release the device lock between
+polls. Other operations can briefly return 409 while a poll owns the store;
+never bypass its lock or open the same device through an independent SDK client.
+Keep the originating task alive until `message_finish` returns; it does not
+reopen an ended agent session.

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -540,7 +541,7 @@ def test_ask_returns_only_the_owners_reply_after_the_question(isolated_config, h
     assert result["answer"] == "2"
     assert result["choice"] == "Blue"
     assert result["event_id"] == "$answer"
-    assert result["since"] == "$old"
+    assert result["since"] == result["route_id"]
     assert "1. Red\n2. Blue" in state.sent[0]["content"]["body"]
 
 
@@ -549,7 +550,7 @@ def test_ask_times_out_and_reminder_accepts_reply_to_original(isolated_config, h
     client = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN, owner=BOB)
     first = asyncio.run(client.message_ask(PLAIN, "Proceed?", timeout_seconds=0.3, poll_seconds=0.1))
     assert first["answered"] is False
-    assert first["since"] == "$initial"
+    assert first["since"] == first["route_id"]
 
     _reply(state, PLAIN, BOB, "yes", "$late")
     reminder = asyncio.run(
@@ -561,7 +562,8 @@ def test_ask_times_out_and_reminder_accepts_reply_to_original(isolated_config, h
     assert len(state.sent) == 1
 
 
-def test_ask_decrypts_an_encrypted_reply(isolated_config, homeserver):
+@pytest.mark.parametrize("native_reply", [False, True])
+def test_ask_decrypts_an_encrypted_reply(isolated_config, homeserver, native_reply):
     state, base_url = homeserver
     state.two_users = True
     alice = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN, owner=BOB)
@@ -574,7 +576,21 @@ def test_ask_decrypts_an_encrypted_reply(isolated_config, homeserver):
         async def answer():
             while not state.sent:
                 await asyncio.sleep(0.05)
-            await bob.message_send(ENCRYPTED, "Go ahead")
+            if native_reply:
+                async def send(native):
+                    await bob._room(native, ENCRYPTED).send_raw(
+                        "m.room.message",
+                        json.dumps({
+                            "msgtype": "m.text", "body": "Go ahead",
+                            "m.relates_to": {
+                                "m.in_reply_to": {"event_id": state.sent[0]["event_id"]}
+                            },
+                        }),
+                    )
+
+                await bob._execute(send)
+            else:
+                await bob.message_send(ENCRYPTED, "Go ahead")
 
         reply = asyncio.create_task(answer())
         result = await alice.message_ask(
@@ -610,6 +626,59 @@ def test_away_mode_is_persisted_until_turned_off(isolated_config, homeserver):
     assert status["timeout_minutes"] == 10
     assert client.away_off() == {"away": False}
     assert client.away_status() == {"away": False}
+
+
+def test_finish_and_question_route_replies_to_the_correct_sessions(isolated_config, homeserver):
+    state, base_url = homeserver
+    client = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN, owner=BOB)
+
+    async def exercise():
+        await client.away_on(PLAIN)
+        first = asyncio.create_task(client.message_finish(
+            PLAIN, "First task finished", session_id="first", poll_seconds=0.05
+        ))
+        second = asyncio.create_task(client.message_finish(
+            PLAIN, "Second task finished", session_id="second", poll_seconds=0.05
+        ))
+        question = asyncio.create_task(client.message_ask(
+            PLAIN, "Which database?", options=["PostgreSQL", "SQLite"], poll_seconds=0.05
+        ))
+        try:
+            while len(state.sent) < 3:
+                await asyncio.sleep(0.05)
+            with pytest.raises(MatrixError, match="already has an active"):
+                await client.message_finish(PLAIN, "Duplicate", session_id="first")
+            reports = {
+                event["content"]["body"].split("] ", 1)[1].split("\n", 1)[0]: event
+                for event in state.sent
+            }
+            _reply(state, PLAIN, BOB, "Ambiguous", "$ambiguous")
+            while len(state.sent) < 4:
+                await asyncio.sleep(0.05)
+            assert not any(task.done() for task in (first, second, question))
+            second_tag = reports["Second task finished"]["content"]["body"].split("]", 1)[0] + "]"
+            _reply(state, PLAIN, BOB, f"{second_tag} Correct the second task", "$second")
+            event = state.message("$first", PLAIN, "Add to the first task")
+            event["sender"] = BOB
+            event["content"]["m.relates_to"] = {
+                "m.in_reply_to": {"event_id": reports["First task finished"]["event_id"]}
+            }
+            state.events[PLAIN].append(event)
+            question_tag = reports["Which database?"]["content"]["body"].split("]", 1)[0] + "]"
+            _reply(state, PLAIN, BOB, f"{question_tag} 2", "$database")
+            return await asyncio.gather(first, second, question)
+        finally:
+            for task in (first, second, question):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(first, second, question, return_exceptions=True)
+
+    first, second, question = asyncio.run(asyncio.wait_for(exercise(), 20))
+    assert first["session_id"] == "first"
+    assert first["answer"] == "Add to the first task"
+    assert second["session_id"] == "second"
+    assert second["answer"] == "Correct the second task"
+    assert question["choice"] == "SQLite"
 
 
 def test_real_sdk_reports_recovery_failure_without_secrets(isolated_config, homeserver):
@@ -659,3 +728,54 @@ def test_cli_encrypts_and_reads_across_processes(tmp_path, homeserver):
     assert "Grüße" not in json.dumps(state.sent[-1], ensure_ascii=False)
     received = run("message", "read", "--room", ENCRYPTED)
     assert received["messages"][0]["body"] == "Grüße 🔒"
+
+
+def test_finish_routes_across_cli_processes(isolated_config, tmp_path, homeserver):
+    state, base_url = homeserver
+    isolated_config.write_text(
+        yaml.safe_dump({"matrix": {
+            "base_url": base_url, "user_id": USER, "api_token": TOKEN, "owner": BOB,
+        }}), encoding="utf-8",
+    )
+    asyncio.run(MatrixClient().away_on(PLAIN))
+    scripts = os.path.dirname(os.path.dirname(__file__))
+    env = dict(
+        os.environ, XDG_CONFIG_HOME=str(tmp_path),
+        MATRIX_CLI_NO_BOOTSTRAP="1", PYTHONDONTWRITEBYTECODE="1",
+    )
+    processes = []
+    try:
+        for session in ("first", "second"):
+            process = subprocess.Popen(
+                [sys.executable, os.path.join(scripts, "matrix"),
+                 "message", "finish", "--session", session],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", env=env,
+            )
+            processes.append(process)
+            process.stdin.write(f"{session} task finished")
+            process.stdin.close()
+            process.stdin = None
+        deadline = time.monotonic() + 20
+        while len(state.sent) < 2:
+            assert time.monotonic() < deadline, "Both completion reports were not sent"
+            assert all(process.poll() is None for process in processes)
+            time.sleep(0.05)
+        for index, event in enumerate(reversed(state.sent.copy())):
+            body = event["content"]["body"]
+            tag = body.split("]", 1)[0] + "]"
+            session = "first" if "first task" in body else "second"
+            _reply(state, PLAIN, BOB, f"{tag} Correct {session}", f"$reply{index}")
+        results = []
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=20)
+            assert process.returncode == 0, (stdout, stderr)
+            results.append(json.loads(stdout))
+        assert [result["session_id"] for result in results] == ["first", "second"]
+        assert [result["answer"] for result in results] == ["Correct first", "Correct second"]
+        assert len(state.sent) == 2
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=10)
