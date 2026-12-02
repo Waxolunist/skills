@@ -20,6 +20,13 @@ surfaces in sync and preserve the JSON/error contract. Passwords and recovery
 keys are interactive-only on the CLI; never put real tokens or secrets in
 output, arguments, fixtures, or logs.
 
+`matrixcli\replies.py` coordinates questions and completion follow-ups through
+an account-scoped SQLite queue and a separate OS polling lock. Never hold the
+device lock while sleeping, deliver an ambiguous reply to multiple requests,
+or retry a send whose outcome is unknown. Test multiple CLI processes sharing
+one config/store as well as encrypted replies and the exact 300-second
+completion deadline.
+
 Do not silently regenerate an existing device's keys, change account
 cross-signing settings, or disable encryption. Preserve the store's exclusive
 lock, device ID and fingerprint checks, explicit unknown-encryption refusal,
