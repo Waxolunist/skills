@@ -146,7 +146,15 @@ window title bar. It isn't on the Marketplace; build and install it from a clone
 cd extensions/matrix-away
 npm ci
 npm run package
-code --install-extension matrix-away-0.3.0.vsix
+code --install-extension matrix-away-0.3.1.vsix
+```
+
+Or download the prebuilt VSIX from the
+[matrix-away 0.3.1 GitHub Release](https://github.com/Waxolunist/skills/releases/tag/matrix-away-v0.3.1):
+
+```powershell
+gh release download matrix-away-v0.3.1 -R Waxolunist/skills -p *.vsix
+code --install-extension matrix-away-0.3.1.vsix --force
 ```
 
 The Agents window title bar button uses a proposed API. Add
@@ -154,8 +162,8 @@ The Agents window title bar button uses a proposed API. Add
 and fully restart VS Code. Without it, use the button under the chat input.
 
 Each CI run also uploads the `.vsix` as the `matrix-away-vsix` artifact. To
-update, pull the repository and repeat the steps; the version in the file name
-follows `package.json`.
+build a newer version locally, pull the repository and repeat the build steps;
+the version in the file name follows `package.json`.
 
 ## Troubleshooting
 
