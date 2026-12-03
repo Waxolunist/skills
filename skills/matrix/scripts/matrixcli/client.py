@@ -9,10 +9,11 @@ import ipaddress
 import json
 import os
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, TypeVar
@@ -137,6 +138,26 @@ def _store_lock(path: Path):
         handle.close()
 
 
+@asynccontextmanager
+async def _wait_lock(path: Path, wait_seconds: float):
+    """Like ``_store_lock``, but retries for up to ``wait_seconds`` while another process holds it."""
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        lock = _store_lock(path)
+        try:
+            lock.__enter__()
+        except MatrixError as exc:
+            if exc.status != 409 or time.monotonic() >= deadline:
+                raise
+            await asyncio.sleep(0.2)
+            continue
+        try:
+            yield
+        finally:
+            lock.__exit__(None, None, None)
+        return
+
+
 class MatrixClient:
     """Async Matrix client. Each operation maps to a CLI command."""
 
@@ -210,6 +231,8 @@ class MatrixClient:
         ).hexdigest()
         self.store_path = self.config_path.parent / "matrix-data" / identity
         self.lock_path = self.store_path.with_suffix(".lock")
+        # Seconds a device operation waits for another process to release the store.
+        self.lock_wait_seconds = 0.0
         self._opener = urllib.request.build_opener(_NoRedirect())
 
     def _require_token(self) -> str:
@@ -417,12 +440,14 @@ class MatrixClient:
         action: Callable[[sdk.Client], Awaitable[_T]],
         *,
         secret: str | None = None,
+        wait_seconds: float | None = None,
     ) -> _T:
         token = self._require_token()
         device_id = self._whoami()
         native: sdk.Client | None = None
+        wait = self.lock_wait_seconds if wait_seconds is None else wait_seconds
         try:
-            with _store_lock(self.lock_path):
+            async with _wait_lock(self.lock_path, wait):
                 try:
                     stored = self._check_store(device_id)
                     if stored is None:

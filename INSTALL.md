@@ -146,7 +146,7 @@ window title bar. It isn't on the Marketplace; build and install it from a clone
 cd extensions/matrix-away
 npm ci
 npm run package
-code --install-extension matrix-away-0.2.0.vsix
+code --install-extension matrix-away-0.3.0.vsix
 ```
 
 The Agents window title bar button uses a proposed API. Add

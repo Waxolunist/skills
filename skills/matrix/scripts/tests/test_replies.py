@@ -24,7 +24,7 @@ def broker(isolated_config, monkeypatch):
         SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now),
     )
 
-    async def execute(action):
+    async def execute(action, **_):
         executions.append(clock.now)
         with _store_lock(client.lock_path):
             return await action(object())

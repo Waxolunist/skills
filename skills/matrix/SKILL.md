@@ -110,6 +110,13 @@ An expired or unknown explicit route is never delivered to another agent.
 All participating agents must use this updated skill and the same global
 configuration. Separate computers/config homes do not share the poller.
 
+**Room listener.** `away listen` is for the matrix-away VS Code extension, not
+for agents. While away mode is on, it joins every room the account is invited
+to, routes owner replies to waiting agents, and prints every other new text
+message as a JSON line. The extension starts a Copilot CLI agent for each such
+message. If you were started by such a message, report back with
+`message finish --room ROOM --session SESSION_ID` as your prompt says.
+
 **Before asking any question**, run `away status`. If `away` is false, ask in
 chat as usual. If it is true:
 

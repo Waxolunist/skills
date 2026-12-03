@@ -44,6 +44,12 @@ class Homeserver:
             PLAIN: [self.message("$initial", PLAIN, "Existing message")],
             ENCRYPTED: [],
         }
+        self.joined = [PLAIN, ENCRYPTED]
+        self.invites = {}
+
+    def invite(self, room_id, inviter):
+        self.events[room_id] = []
+        self.invites[room_id] = inviter
 
     @staticmethod
     def message(event_id, room_id, body):
@@ -81,7 +87,7 @@ class Homeserver:
     def sync(self, user_id, device_id):
         self.sync_count += 1
         joined = {}
-        for room_id in (PLAIN, ENCRYPTED):
+        for room_id in self.joined:
             state = [
                 self.state_event(
                     room_id,
@@ -91,7 +97,7 @@ class Homeserver:
                 self.state_event(
                     room_id,
                     "m.room.name",
-                    {"name": "Encrypted" if room_id == ENCRYPTED else "Plain"},
+                    {"name": {PLAIN: "Plain", ENCRYPTED: "Encrypted"}.get(room_id, "Invited")},
                 ),
             ]
             state.extend(self.members(room_id))
@@ -113,9 +119,25 @@ class Homeserver:
                 "ephemeral": {"events": []},
                 "account_data": {"events": []},
             }
+        invited = {}
+        for room_id, inviter in self.invites.items():
+            member = self.state_event(
+                room_id, "m.room.member", {"membership": "invite"}, user_id
+            )
+            member["sender"] = inviter
+            # Homeservers include the inviter's membership in the stripped invite state.
+            inviter_member = self.state_event(
+                room_id, "m.room.member", {"membership": "join"}, inviter
+            )
+            inviter_member["sender"] = inviter
+            invited[room_id] = {"invite_state": {"events": [
+                self.state_event(room_id, "m.room.create", {"creator": inviter}),
+                inviter_member,
+                member,
+            ]}}
         return {
             "next_batch": f"batch{self.sync_count}",
-            "rooms": {"join": joined},
+            "rooms": {"join": joined, "invite": invited},
             "presence": {"events": []},
             "account_data": {"events": []},
             "to_device": {"events": self.to_device.pop((user_id, device_id), [])},
@@ -232,6 +254,15 @@ class Handler(BaseHTTPRequestHandler):
                         {"type": event_type, "sender": user_id, "content": content}
                     )
             return self._respond(200, {})
+        if "/join/" in path or path.endswith("/join"):
+            room_id = (
+                path.split("/join/", 1)[1] if "/join/" in path
+                else path.split("/rooms/", 1)[1].rsplit("/join", 1)[0]
+            )
+            if state.invites.pop(room_id, None) is None:
+                return self._respond(403, {"errcode": "M_FORBIDDEN", "error": "Not invited"})
+            state.joined.append(room_id)
+            return self._respond(200, {"room_id": room_id})
         if "/rooms/" in path:
             suffix = path.split("/rooms/", 1)[1]
             room_id, separator, operation = suffix.partition("/")
@@ -679,6 +710,68 @@ def test_finish_and_question_route_replies_to_the_correct_sessions(isolated_conf
     assert second["session_id"] == "second"
     assert second["answer"] == "Correct the second task"
     assert question["choice"] == "SQLite"
+
+
+def test_listener_joins_invites_routes_replies_and_reports_other_messages(
+    isolated_config, homeserver
+):
+    from matrixcli import replies
+
+    state, base_url = homeserver
+    invited = "!invited:example.test"
+    eve = "@eve:example.test"
+    state.invite(invited, eve)
+    client = MatrixClient(base_url=base_url, user_id=USER, api_token=TOKEN, owner=BOB)
+    events = []
+
+    def post(room_id, sender, body, event_id):
+        event = state.message(event_id, room_id, body)
+        event["sender"] = sender
+        event["origin_server_ts"] = int(time.time() * 1000)
+        state.events[room_id].append(event)
+
+    async def until(check):
+        for _ in range(400):
+            if check():
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"Timed out; listener events: {events}")
+
+    async def exercise():
+        await client.away_on(PLAIN)
+        listener = asyncio.create_task(replies.listen(client, events.append, poll_seconds=0.05))
+        try:
+            await until(lambda: any(event["event"] == "joined" for event in events))
+            synced = state.sync_count
+            await until(lambda: state.sync_count >= synced + 2)
+            with pytest.raises(MatrixError, match="already running"):
+                await replies.listen(client, events.append)
+            question = asyncio.create_task(
+                client.message_ask(PLAIN, "Proceed?", timeout_seconds=30, poll_seconds=0.05)
+            )
+            await until(lambda: state.sent)
+            post(PLAIN, BOB, "yes", "$answer")
+            post(PLAIN, eve, "Please fix the build", "$task")
+            post(invited, eve, "Hello from the new room", "$hello")
+            answer = await question
+            await until(lambda: sum(event["event"] == "message" for event in events) >= 2)
+            client.away_off()
+            await asyncio.wait_for(listener, 10)
+            return answer
+        finally:
+            if not listener.done():
+                listener.cancel()
+
+    answer = asyncio.run(asyncio.wait_for(exercise(), 60))
+    assert answer["answer"] == "yes"
+    assert invited in state.joined
+    assert next(event for event in events if event["event"] == "joined")["inviter"] == eve
+    messages = [event for event in events if event["event"] == "message"]
+    assert {(event["room_id"], event["sender"], event["body"]) for event in messages} == {
+        (PLAIN, eve, "Please fix the build"),
+        (invited, eve, "Hello from the new room"),
+    }
+    assert events[-1] == {"event": "stopped"}
 
 
 def test_real_sdk_reports_recovery_failure_without_secrets(isolated_config, homeserver):

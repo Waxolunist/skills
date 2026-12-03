@@ -32,11 +32,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = _build_parser().parse_args(argv)
         client = MatrixClient()
+        # Interleave with the away listener and other short commands instead of failing at once.
+        client.lock_wait_seconds = 60
         result = asyncio.run(_COMMANDS[args.domain].dispatch(args, client))
     except MatrixError as exc:
         print(json.dumps(exc.to_dict(), ensure_ascii=False))
         return 1
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result is not None:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 

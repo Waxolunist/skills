@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from ..client import MatrixClient, MatrixError
 
 
@@ -13,6 +15,17 @@ def register(subparsers) -> None:
     )
     actions.add_parser("off", help="Turn away mode off")
     actions.add_parser("status", help="Show whether away mode is on")
+    listen = actions.add_parser(
+        "listen",
+        help="While away mode is on: join invites, route replies, print other messages",
+    )
+    listen.add_argument(
+        "--interval", type=float, default=3, help="Seconds between checks (default 3)"
+    )
+
+
+def _emit(event: dict) -> None:
+    print(json.dumps(event, ensure_ascii=False), flush=True)
 
 
 async def dispatch(args, client: MatrixClient):
@@ -22,4 +35,10 @@ async def dispatch(args, client: MatrixClient):
         return client.away_off()
     if args.command == "status":
         return client.away_status()
+    if args.command == "listen":
+        from ..replies import listen
+
+        # Events are printed as JSON lines while listening; there is no final result.
+        await listen(client, _emit, poll_seconds=args.interval)
+        return None
     raise MatrixError(f"Unknown away command: {args.command}", 400)

@@ -9,7 +9,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Callable
 
 import matrix_sdk_python as sdk
 
@@ -35,6 +35,11 @@ def _database(client: MatrixClient):
             CREATE TABLE IF NOT EXISTS polling (id INTEGER PRIMARY KEY, at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS anchors (event TEXT PRIMARY KEY, route TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS notices (event TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS consumed (event TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS listening (
+                id TEXT PRIMARY KEY, cursor TEXT NOT NULL,
+                since REAL NOT NULL DEFAULT 0, stalls INTEGER NOT NULL DEFAULT 0
+            );
         """)
         yield connection
     except (OSError, sqlite3.Error) as exc:
@@ -50,6 +55,134 @@ def _save_result(db: sqlite3.Connection, route: str, replies: list[dict[str, Any
         (json.dumps(replies, ensure_ascii=False), route),
     )
     db.commit()
+
+
+def _consume(db: sqlite3.Connection, event_id: str) -> bool:
+    """Mark an event as handled; False when a poller or the listener already handled it."""
+    inserted = db.execute(
+        "INSERT OR IGNORE INTO consumed (event) VALUES (?)", (event_id,)
+    ).rowcount
+    db.commit()
+    return bool(inserted)
+
+
+def _record_anchors(
+    client: MatrixClient, db: sqlite3.Connection, messages: list[dict[str, Any]]
+) -> None:
+    for message in messages:
+        body = message.get("body")
+        tag = re.match(r"^\[([0-9a-f]{12})\]", body) if isinstance(body, str) else None
+        if message.get("sender") == client.user_id and tag:
+            db.execute(
+                "INSERT OR IGNORE INTO anchors (event, route) VALUES (?, ?)",
+                (message["event_id"], tag[1]),
+            )
+    db.commit()
+
+
+async def _route(
+    client: MatrixClient, db: sqlite3.Connection, room: Any,
+    messages: list[dict[str, Any]], waiting: list[sqlite3.Row], cursor: str | None,
+) -> tuple[str | None, str | None]:
+    """Hand owners' replies to waiting requests.
+
+    Returns the cursor after the last examined owner reply and, if an owner's reply
+    cannot be decrypted yet, the error that stops the room there until its keys arrive.
+    """
+    routed: dict[str, list[dict[str, Any]]] = {}
+    decryption_error = None
+    for message in messages:
+        body = message.get("body")
+        if message.get("sender") not in {row["owner"] for row in waiting}:
+            continue
+        if message.get("error"):
+            # Key sharing may finish on the next sync; do not skip this event.
+            decryption_error = "Cannot decrypt an owner's reply with the available room keys."
+            break
+        cursor = message["event_id"]
+        if db.execute(
+            "SELECT 1 FROM consumed WHERE event = ?", (message["event_id"],)
+        ).fetchone():
+            continue
+        if not isinstance(body, str):
+            continue
+        if message.get("msgtype") != "m.text" or not body.strip():
+            continue
+        # Remove Matrix's plain-text reply fallback before reading a tag.
+        if body.startswith("> ") and "\n\n" in body:
+            body = body.split("\n\n", 1)[1]
+        tag = re.match(r"^\[([0-9a-f]{12})\]\s*", body)
+        reply_to = db.execute(
+            "SELECT route FROM anchors WHERE event = ?",
+            (message.get("in_reply_to"),),
+        ).fetchone()
+        target = tag[1] if tag else reply_to["route"] if reply_to else None
+        if message.get("in_reply_to") and not reply_to and not tag:
+            continue
+        targets = [row for row in waiting if row["id"] == target] if target else list(waiting)
+        targets = [row for row in targets if row["owner"] == message["sender"]]
+        timestamp = message.get("timestamp")
+        if isinstance(timestamp, (int, float)):
+            targets = [row for row in targets if timestamp <= row["deadline"] * 1000]
+        if len(targets) != 1:
+            if not target and len(targets) > 1:
+                inserted = db.execute(
+                    "INSERT OR IGNORE INTO notices (event) VALUES (?)",
+                    (message["event_id"],),
+                ).rowcount
+                db.commit()
+                _consume(db, message["event_id"])
+                if inserted:
+                    await client._send_text(
+                        room,
+                        "Several agents are waiting. Please prefix your reply "
+                        "with its report/question tag: "
+                        + ", ".join(f'[{row["id"]}]' for row in targets),
+                    )
+            continue
+        row = targets[0]
+        answer = body[tag.end():] if tag else body
+        if answer.strip():
+            routed.setdefault(row["id"], []).append({**message, "body": answer})
+            db.execute(
+                "INSERT OR IGNORE INTO consumed (event) VALUES (?)", (message["event_id"],)
+            )
+    for target_route, reply_messages in routed.items():
+        _save_result(db, target_route, reply_messages)
+    db.commit()
+    return cursor, decryption_error
+
+
+async def _send_pending(
+    client: MatrixClient, db: sqlite3.Connection, room: Any, room_id: str
+) -> None:
+    for row in db.execute(
+        "SELECT * FROM requests WHERE room = ? AND pending = 1 "
+        "AND result IS NULL AND deadline > ?",
+        (room_id, time.time()),
+    ).fetchall():
+        # Persist send intent first: a crashed/uncertain send is never retried.
+        db.execute("UPDATE requests SET pending = 0 WHERE id = ?", (row["id"],))
+        db.commit()
+        try:
+            await client._send_text(
+                room,
+                f'[{row["id"]}] {row["body"]}\n\n'
+                f'Use Matrix Reply, or prefix your message with [{row["id"]}]. '
+                "Address a specific agent when several are waiting.",
+            )
+        except (MatrixError, sdk.ClientError, sdk.RoomError, sdk.InternalError) as exc:
+            error = exc if isinstance(exc, MatrixError) else client._sdk_error(exc)
+            db.execute(
+                "UPDATE requests SET error = ? WHERE id = ?",
+                (json.dumps(error.to_dict()), row["id"]),
+            )
+        else:
+            db.execute(
+                "UPDATE requests SET sent = 1, deadline = ? WHERE id = ?",
+                (time.time() + row["duration"], row["id"]),
+            )
+        db.commit()
 
 
 async def _poll(
@@ -96,120 +229,23 @@ async def _poll(
                     messages, newest = await client._messages_after(
                         room, room_id, cursor if waiting else None
                     )
-                    for message in messages:
-                        body = message.get("body")
-                        tag = (
-                            re.match(r"^\[([0-9a-f]{12})\]", body)
-                            if isinstance(body, str) else None
-                        )
-                        if message.get("sender") == client.user_id and tag:
-                            db.execute(
-                                "INSERT OR IGNORE INTO anchors (event, route) VALUES (?, ?)",
-                                (message["event_id"], tag[1]),
-                            )
-                    db.commit()
-                    routed: dict[str, list[dict[str, Any]]] = {}
-                    decryption_error = None
-                    for message in messages:
-                        body = message.get("body")
-                        if message.get("sender") not in {row["owner"] for row in waiting}:
-                            continue
-                        if message.get("error"):
-                            # Key sharing may finish on the next sync; do not skip this event.
-                            decryption_error = (
-                                "Cannot decrypt an owner's reply with the available room keys."
-                            )
-                            break
-                        cursor = message["event_id"]
-                        if not isinstance(body, str):
-                            continue
-                        if message.get("msgtype") != "m.text" or not body.strip():
-                            continue
-                        # Remove Matrix's plain-text reply fallback before reading a tag.
-                        if body.startswith("> ") and "\n\n" in body:
-                            body = body.split("\n\n", 1)[1]
-                        tag = re.match(r"^\[([0-9a-f]{12})\]\s*", body)
-                        reply_to = db.execute(
-                            "SELECT route FROM anchors WHERE event = ?",
-                            (message.get("in_reply_to"),),
-                        ).fetchone()
-                        target = tag[1] if tag else reply_to["route"] if reply_to else None
-                        if message.get("in_reply_to") and not reply_to and not tag:
-                            continue
-                        targets = (
-                            [row for row in waiting if row["id"] == target]
-                            if target else list(waiting)
-                        )
-                        targets = [row for row in targets if row["owner"] == message["sender"]]
-                        timestamp = message.get("timestamp")
-                        if isinstance(timestamp, (int, float)):
-                            targets = [
-                                row for row in targets if timestamp <= row["deadline"] * 1000
-                            ]
-                        if len(targets) != 1:
-                            if not target and len(targets) > 1:
-                                inserted = db.execute(
-                                    "INSERT OR IGNORE INTO notices (event) VALUES (?)",
-                                    (message["event_id"],),
-                                ).rowcount
-                                db.commit()
-                                if inserted:
-                                    await client._send_text(
-                                        room,
-                                        "Several agents are waiting. Please prefix your reply "
-                                        "with its report/question tag: "
-                                        + ", ".join(f'[{row["id"]}]' for row in targets),
-                                    )
-                            continue
-                        row = targets[0]
-                        answer = body[tag.end():] if tag else body
-                        if answer.strip():
-                            routed.setdefault(row["id"], []).append(
-                                {**message, "body": answer}
-                            )
-                    for target_route, reply_messages in routed.items():
-                        _save_result(db, target_route, reply_messages)
+                    _record_anchors(client, db, messages)
+                    cursor, decryption_error = await _route(
+                        client, db, room, messages, waiting, cursor
+                    )
                     db.execute(
                         "INSERT OR REPLACE INTO rooms (id, cursor, error) VALUES (?, ?, ?)",
                         (room_id, (cursor if decryption_error else newest) or cursor or "",
                          decryption_error),
                     )
                     db.commit()
-                    for row in db.execute(
-                        "SELECT * FROM requests WHERE room = ? AND pending = 1 "
-                        "AND result IS NULL AND deadline > ?",
-                        (room_id, time.time()),
-                    ).fetchall():
-                        # Persist send intent first: a crashed/uncertain send is never retried.
-                        db.execute("UPDATE requests SET pending = 0 WHERE id = ?", (row["id"],))
-                        db.commit()
-                        try:
-                            await client._send_text(
-                                room,
-                                f'[{row["id"]}] {row["body"]}\n\n'
-                                f'Use Matrix Reply, or prefix your message with [{row["id"]}]. '
-                                "Address a specific agent when several are waiting.",
-                            )
-                        except (
-                            MatrixError, sdk.ClientError, sdk.RoomError, sdk.InternalError
-                        ) as exc:
-                            error = exc if isinstance(exc, MatrixError) else client._sdk_error(exc)
-                            db.execute(
-                                "UPDATE requests SET error = ? WHERE id = ?",
-                                (json.dumps(error.to_dict()), row["id"]),
-                            )
-                        else:
-                            db.execute(
-                                "UPDATE requests SET sent = 1, deadline = ? WHERE id = ?",
-                                (time.time() + row["duration"], row["id"]),
-                            )
-                        db.commit()
+                    await _send_pending(client, db, room, room_id)
                 db.execute(
                     "INSERT OR REPLACE INTO polling (id, at) VALUES (1, ?)", (time.time(),)
                 )
                 db.commit()
 
-            await client._execute(poll)
+            await client._execute(poll, wait_seconds=0)
     except MatrixError as exc:
         if (
             entered or exc.status != 409
@@ -309,3 +345,188 @@ async def wait_for_reply(
         finally:
             db.execute("UPDATE requests SET deadline = ? WHERE id = ?", (time.time(), route))
             db.commit()
+
+
+_BUSY = "The Matrix device store is already in use."
+# Cycles an undecryptable message may hold back its room before it is skipped.
+_LISTEN_STALL_LIMIT = 5
+
+
+async def listen(
+    client: MatrixClient, emit: Callable[[dict[str, Any]], None], *,
+    poll_seconds: float = 3.0, max_cycles: int | None = None,
+) -> None:
+    """Listen while away mode is on: join invites, route replies, report other messages.
+
+    Every text message from another account that does not answer a waiting request is
+    passed to ``emit`` once. Only one listener runs per Matrix account on this computer.
+    """
+    if not poll_seconds > 0:
+        raise MatrixError("Use a positive polling interval.", 400)
+    lock = _store_lock(client.store_path.with_suffix(".listener.lock"))
+    try:
+        lock.__enter__()
+    except MatrixError as exc:
+        if exc.status != 409:
+            raise
+        raise MatrixError(
+            "Another away listener is already running on this computer.", 409,
+            "It stops by itself when away mode is turned off.",
+        ) from exc
+    try:
+        with _database(client) as db:
+            # Messages sent while away mode was off must not start agents later.
+            db.execute("DELETE FROM listening")
+            db.commit()
+            started_ms = time.time() * 1000
+            emit({"event": "started", "user_id": client.user_id})
+            cycles = 0
+            while client.away_status()["away"]:
+                try:
+                    await _listen_cycle(client, db, emit, started_ms)
+                except MatrixError as exc:
+                    if exc.status == 401:
+                        raise
+                    emit({"event": "error", **exc.to_dict()})
+                cycles += 1
+                if max_cycles is not None and cycles >= max_cycles:
+                    break
+                await asyncio.sleep(poll_seconds)
+            emit({"event": "stopped"})
+    finally:
+        lock.__exit__(None, None, None)
+
+
+async def _listen_cycle(
+    client: MatrixClient, db: sqlite3.Connection,
+    emit: Callable[[dict[str, Any]], None], started_ms: float,
+) -> None:
+    entered = False
+
+    async def cycle(native: sdk.Client) -> None:
+        nonlocal entered
+        entered = True
+        for room in native.rooms():
+            if room.membership() != sdk.Membership.INVITED:
+                continue
+            room_id = room.id()
+            try:
+                inviter = await room.inviter()
+                await room.join()
+            except (sdk.ClientError, sdk.RoomError, sdk.InternalError) as exc:
+                emit({"event": "error", "room_id": room_id, **client._sdk_error(exc).to_dict()})
+                continue
+            # Read a joined room from the listener's start, not its whole history.
+            db.execute(
+                "INSERT OR REPLACE INTO listening (id, cursor, since, stalls) VALUES (?, '', ?, 0)",
+                (room_id, started_ms),
+            )
+            db.commit()
+            emit({
+                "event": "joined", "room_id": room_id,
+                "inviter": inviter.user_id if inviter else None,
+            })
+        for room in native.rooms():
+            if room.membership() != sdk.Membership.JOINED:
+                continue
+            await _listen_room(client, db, room, emit)
+            await _send_pending(client, db, room, room.id())
+        db.execute("INSERT OR REPLACE INTO polling (id, at) VALUES (1, ?)", (time.time(),))
+        db.commit()
+
+    try:
+        with _store_lock(client.store_path.with_suffix(".replies.lock")):
+            await client._execute(cycle, wait_seconds=0)
+    except MatrixError as exc:
+        if entered or exc.status != 409 or exc.message != _BUSY:
+            raise
+        # A waiting agent or a short command holds the device; try again next cycle.
+
+
+async def _listen_room(
+    client: MatrixClient, db: sqlite3.Connection, room: Any,
+    emit: Callable[[dict[str, Any]], None],
+) -> None:
+    room_id = room.id()
+    stored = db.execute("SELECT * FROM listening WHERE id = ?", (room_id,)).fetchone()
+    if stored is None:
+        _, newest = await client._messages_after(room, room_id, None)
+        db.execute(
+            "INSERT INTO listening (id, cursor) VALUES (?, ?)", (room_id, newest or "")
+        )
+        db.commit()
+        return
+    try:
+        messages, newest = await client._messages_after(room, room_id, stored["cursor"])
+    except MatrixError as exc:
+        if exc.status != 404:
+            raise
+        _, newest = await client._messages_after(room, room_id, None)
+        db.execute(
+            "UPDATE listening SET cursor = ?, stalls = 0 WHERE id = ?", (newest or "", room_id)
+        )
+        db.commit()
+        emit({
+            "event": "warning", "room_id": room_id,
+            "message": "Too many messages since the last check; older ones were skipped.",
+        })
+        return
+    ready = messages
+    if stored["stalls"] < _LISTEN_STALL_LIMIT:
+        for index, message in enumerate(messages):
+            if message.get("error"):
+                # Room keys often arrive with a later sync.
+                ready = messages[:index]
+                break
+    stalled = len(ready) < len(messages)
+    _record_anchors(client, db, ready)
+    waiting = db.execute(
+        "SELECT * FROM requests WHERE room = ? AND sent = 1 AND result IS NULL AND deadline > ?",
+        (room_id, time.time()),
+    ).fetchall()
+    await _route(
+        client, db, room, [message for message in ready if not message.get("error")],
+        waiting, None,
+    )
+    name = room.display_name()
+    for message in ready:
+        if message.get("sender") == client.user_id:
+            continue
+        if message.get("error"):
+            if _consume(db, message["event_id"]):
+                emit({
+                    "event": "warning", "room_id": room_id, "sender": message.get("sender"),
+                    "event_id": message["event_id"],
+                    "message": "A message could not be decrypted and was skipped.",
+                })
+            continue
+        body = message.get("body")
+        if message.get("msgtype") != "m.text" or not isinstance(body, str) or not body.strip():
+            continue
+        timestamp = message.get("timestamp")
+        if isinstance(timestamp, (int, float)) and timestamp < stored["since"]:
+            continue
+        # At most once: an event is marked before it is reported.
+        if not _consume(db, message["event_id"]):
+            continue
+        event = {
+            "event": "message", "room_id": room_id, "room_name": name,
+            "sender": message.get("sender"), "event_id": message["event_id"], "body": body,
+        }
+        if message.get("in_reply_to"):
+            event["in_reply_to"] = message["in_reply_to"]
+        emit(event)
+    if stalled:
+        cursor = ready[-1]["event_id"] if ready else stored["cursor"]
+    else:
+        cursor = newest or stored["cursor"]
+        # Keep waiters' own polls from rescanning what the listener has handled.
+        db.execute(
+            "INSERT OR REPLACE INTO rooms (id, cursor, error) VALUES (?, ?, NULL)",
+            (room_id, cursor),
+        )
+    db.execute(
+        "UPDATE listening SET cursor = ?, stalls = ? WHERE id = ?",
+        (cursor, stored["stalls"] + 1 if stalled else 0, room_id),
+    )
+    db.commit()

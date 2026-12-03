@@ -12,7 +12,28 @@ import pytest
 import matrix_sdk_python as sdk
 import yaml
 
-from matrixcli.client import MatrixClient, MatrixConfig, MatrixError
+from matrixcli.client import MatrixClient, MatrixConfig, MatrixError, _store_lock, _wait_lock
+
+
+def test_device_lock_waits_only_when_asked(tmp_path):
+    path = tmp_path / "store.lock"
+
+    async def exercise():
+        held = _store_lock(path)
+        held.__enter__()
+        with pytest.raises(MatrixError, match="already in use"):
+            async with _wait_lock(path, 0):
+                pass
+
+        async def release():
+            await asyncio.sleep(0.3)
+            held.__exit__(None, None, None)
+
+        releasing = asyncio.create_task(release())
+        async with _wait_lock(path, 5):
+            assert releasing.done()
+
+    asyncio.run(exercise())
 
 
 def test_missing_config_is_explicit(isolated_config):

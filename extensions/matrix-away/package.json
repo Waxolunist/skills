@@ -1,8 +1,8 @@
 {
   "name": "matrix-away",
   "displayName": "Matrix Away Mode",
-  "description": "Switch for the matrix skill's away mode in the status bar, the Agents window title bar and the chat input: agents ask their questions over Matrix while you're not at the keyboard.",
-  "version": "0.2.0",
+  "description": "Switch for the matrix skill's away mode in the status bar, the Agents window title bar and the chat input. While you're away, it listens to all Matrix rooms, routes replies to waiting agents and starts a Copilot CLI agent for every other message.",
+  "version": "0.3.0",
   "publisher": "waxolunist",
   "license": "MIT",
   "repository": {
@@ -98,6 +98,23 @@
           "type": "string",
           "default": "",
           "markdownDescription": "Path to the matrix skill's `scripts/matrix` file. When empty, `~/.agents/skills/matrix/scripts/matrix`."
+        },
+        "matrixAway.agentFolder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Working folder for agents started by Matrix messages while away mode is on. When empty, the first workspace folder of the window that runs the listener."
+        },
+        "matrixAway.copilotPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Copilot CLI executable used to start agents. When empty, `copilot` from `PATH`."
+        },
+        "matrixAway.maxConcurrentAgents": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 20,
+          "description": "Agents that can run at the same time; further Matrix messages wait for one to finish."
         }
       }
     }

@@ -16,6 +16,7 @@ script's first run installs its dependencies. Use `--help` on any command.
 | `away on --room ROOM [--timeout MIN]` | Full room ID; default timeout 5 | Saves away mode: questions go to `ROOM` |
 | `away off` | None | Turns away mode off |
 | `away status` | None | `away`, and when on: `room_id`, `timeout_minutes`, `since` |
+| `away listen [--interval SEC]` | None; default interval 3 | Runs while away mode is on and prints JSON lines (see [Room listener](#room-listener)) |
 
 `session login` and `session recover` require a real interactive terminal and
 must not be given secrets via command arguments, stdin pipes, or chat. Message
@@ -100,7 +101,8 @@ Waiting commands share a local SQLite queue next to the account's device
 store and elect one poller per polling cycle using an OS file lock. Only one
 process syncs/reads the room at a time; followers consume their own queued
 results. The device lock is released between cycles, allowing ordinary sends
-and other operations (which can still briefly return 409 during a cycle).
+and other operations. A CLI command waits up to 60 seconds for the device
+lock before it returns 409.
 If a waiting process exits, another can take over polling; abandoned requests
 expire at their deadline. Uncertain sends are never automatically resent.
 The queue contains plaintext reports/replies: protect it like the crypto
@@ -111,3 +113,32 @@ lock for their entire wait.
 Keep the CLI attached to the originating agent, and use a shell wait longer
 than the timeout. The CLI returns JSON to that process; it cannot wake an
 already-ended agent turn. Do not start detached per-agent listeners.
+
+## Room listener
+
+`away listen` is meant for the matrix-away VS Code extension, which starts
+one per computer while away mode is on. Agents shouldn't run it. A second
+listener for the same account and config home fails with 409 "Another away
+listener is already running on this computer." The listener exits with
+`stopped` within one interval after `away off`.
+
+Each cycle the listener joins every room the account is invited to (by
+anyone), routes owner replies to waiting `message ask`/`message finish`
+commands like the shared poller, and sends their pending messages. Every
+other new `m.text` message from another account is printed once. Messages
+from before the listener started are skipped; in rooms joined by the listener,
+only messages after its start count. Output is one compact JSON object per line:
+
+| `event` | Fields | Meaning |
+| --- | --- | --- |
+| `started` | `user_id` | The listener runs |
+| `joined` | `room_id`, `inviter` | An invite was accepted |
+| `message` | `room_id`, `room_name`, `sender`, `event_id`, `body`, `in_reply_to` (optional) | A message that isn't a reply to a waiting request |
+| `warning` | `room_id`, `message` | History was out of reach, or a message stayed undecryptable for five cycles and was skipped |
+| `error` | `error`, `status`, `hint`; `room_id` when joining failed | A cycle or join failed; the listener retries next cycle |
+| `stopped` | None | Away mode is off |
+
+A failure before `started`, or an expired token (401), ends the process with
+an ordinary JSON error and exit code 1. Delivery is at most once: a message is
+marked as handled before it is printed. Owner replies to expired questions and
+messages with unknown route tags are printed as ordinary messages.
