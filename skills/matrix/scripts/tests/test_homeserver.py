@@ -687,8 +687,8 @@ def test_finish_and_question_route_replies_to_the_correct_sessions(isolated_conf
             while len(state.sent) < 4:
                 await asyncio.sleep(0.05)
             assert not any(task.done() for task in (first, second, question))
-            second_tag = reports["Second task finished"]["content"]["body"].split("]", 1)[0] + "]"
-            _reply(state, PLAIN, BOB, f"{second_tag} Correct the second task", "$second")
+            second_letter = reports["Second task finished"]["content"]["body"][1].lower()
+            _reply(state, PLAIN, BOB, f"{second_letter} Correct the second task", "$second")
             event = state.message("$first", PLAIN, "Add to the first task")
             event["sender"] = BOB
             event["content"]["m.relates_to"] = {

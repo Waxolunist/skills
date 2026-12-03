@@ -65,7 +65,8 @@ matched option or `null` for a free-text answer), and `more_replies` when the
 owner sent several messages. A timeout returns `answered: false`, `since`, and
 `waited_seconds`.
 
-`since` is now an opaque reply-route token, not a room event ID. Pass a
+`since` is now an opaque reply-route token, not a room event ID or the letter
+shown in the room. Pass a
 timed-out result's `since` to a reminder with `--since`. The reminder
 also accepts a reply to the original question; if one already arrived, it is
 returned with `question_sent: false` and the reminder is not sent.
@@ -89,13 +90,22 @@ it returns immediately so the waiting agent can act; on timeout it returns
 waits on the next polling cycle. A second active completion window with the
 same session ID is rejected.
 
-Reports/questions include a `[route_id]`. Use Matrix Reply on the relevant
-message, or start the answer with that tag. Replies to unrelated messages,
-unknown tags, non-text messages and other senders are ignored. Untagged text
-is accepted only when one request is waiting; with several, a routing reminder
-is sent instead. Multiple replies seen in the same poll are returned together.
-Replies explicitly addressed to an expired route are never given to another
-session.
+Each report/question starts with a letter tag such as `[A]`. Use Matrix Reply
+on the relevant message, or start the answer with that letter and a space,
+for example `a Ship it` (either case). `[A]` also works. A Matrix Reply wins
+over a bare leading letter, so a quoted reply keeps text like `A good idea` intact.
+A bare leading letter only counts as a tag while that letter is waiting, or
+for an hour after its request ended; otherwise text such as `I agree` is a
+plain answer. Letters are unique among waiting requests and aren't reused
+for an hour after their request ends while another letter is free. With all
+26 letters waiting, a new report/question fails with 409.
+
+Replies to unrelated messages, unknown tags, non-text messages and other
+senders are ignored. Untagged text is accepted only when one request is
+waiting; with several, a reminder listing the letters is sent instead.
+Multiple replies seen in the same poll are returned together. Replies
+explicitly addressed to an ended letter, or to an unknown letter in brackets,
+are never given to another session.
 
 Waiting commands share a local SQLite queue next to the account's device
 store and elect one poller per polling cycle using an OS file lock. Only one
@@ -140,5 +150,5 @@ only messages after its start count. Output is one compact JSON object per line:
 
 A failure before `started`, or an expired token (401), ends the process with
 an ordinary JSON error and exit code 1. Delivery is at most once: a message is
-marked as handled before it is printed. Owner replies to expired questions and
-messages with unknown route tags are printed as ordinary messages.
+marked as handled before it is printed. Owner replies to ended questions and
+messages with unknown letter tags are printed as ordinary messages.

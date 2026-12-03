@@ -102,11 +102,13 @@ secrets. Enabling away mode authorizes these reports and follow-up waits.
 
 **Shared room routing.** Questions and completion windows use one shared
 account-wide poller on this computer, not one network listener per agent.
-Replies are queued for the correct waiting CLI process. The user can use
-Matrix **Reply** on the relevant question/report, or prefix their text with
-its displayed `[route_id]`. Plain text is accepted when only one request is
-waiting; with several, the client asks for a route instead of guessing.
-An expired or unknown explicit route is never delivered to another agent.
+Replies are queued for the correct waiting CLI process. Each waiting
+question/report shows a letter such as `[A]`. The user can use Matrix
+**Reply** on it, or start their text with the letter and a space, such as
+`a yes` (either case). Plain text is accepted when only one request is
+waiting; with several, the client asks for a letter instead of guessing.
+A reply to a letter whose request recently ended is never delivered to
+another agent.
 All participating agents must use this updated skill and the same global
 configuration. Separate computers/config homes do not share the poller.
 

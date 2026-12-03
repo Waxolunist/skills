@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -52,6 +53,70 @@ def broker(isolated_config, monkeypatch):
     return SimpleNamespace(
         client=client, events=events, sent=sent, executions=executions, clock=clock
     )
+
+
+def _request(db, route, label, deadline, owner="@owner:example.org"):
+    db.execute(
+        "INSERT INTO requests (id, room, owner, body, deadline, duration, pending, sent, label) "
+        "VALUES (?, '!room:example.org', ?, 'Question', ?, 300, 0, 1, ?)",
+        (route, owner, deadline, label),
+    )
+    db.commit()
+
+
+def test_reply_letters_are_unique_and_cool_down_before_reuse(broker):
+    with replies._database(broker.client) as db:
+        assert replies._next_label(db) == "A"
+        _request(db, "a" * 12, "A", 2000)
+        _request(db, "b" * 12, "B", 990)
+        assert replies._next_label(db) == "C"
+        broker.clock.now = 4600
+        assert replies._next_label(db) == "B"
+        for index, letter in enumerate(replies._LETTERS):
+            _request(db, f"{index:012x}", letter, 9000)
+        with pytest.raises(MatrixError, match="All 26 reply letters") as error:
+            replies._next_label(db)
+        assert error.value.status == 409
+
+
+def test_letter_replies_route_without_misrouting_plain_text(broker):
+    owner = broker.client.owner
+
+    def message(event_id, body, **extra):
+        return {"event_id": event_id, "sender": owner, "msgtype": "m.text", "body": body, **extra}
+
+    async def exercise():
+        with replies._database(broker.client) as db:
+            _request(db, "a" * 12, "A", 1300)
+            _request(db, "b" * 12, "B", 1300)
+            _request(db, "c" * 12, "C", 990)
+            db.execute("INSERT INTO anchors (event, route) VALUES ('$question-b', ?)", ("b" * 12,))
+            db.commit()
+            waiting = db.execute("SELECT * FROM requests WHERE deadline > 1000").fetchall()
+            await replies._route(broker.client, db, object(), [
+                message("$ambiguous", "Which one?"),
+                message("$letter", "b  Fix the tests"),
+                message("$reply", "A good idea", in_reply_to="$question-b"),
+                message("$expired", "c too late"),
+            ], waiting, None)
+            waiting = [row for row in waiting if row["label"] == "A"]
+            await replies._route(broker.client, db, object(), [
+                message("$plain", "I agree"),
+                message("$hash", "deadbeef1234 looks right"),
+                message("$lower", "a Ship it"),
+            ], waiting, None)
+            return {
+                row["label"]: [reply["body"] for reply in json.loads(row["result"] or "[]")]
+                for row in db.execute("SELECT label, result FROM requests")
+            }
+
+    assert asyncio.run(exercise()) == {
+        "A": ["I agree", "deadbeef1234 looks right", "Ship it"],
+        "B": ["Fix the tests", "A good idea"],
+        "C": [],
+    }
+    assert len(broker.sent) == 1
+    assert 'for example "A your answer". Waiting: A, B' in broker.sent[0]
 
 
 def test_finish_waits_exactly_five_minutes_and_releases_device_lock(broker, monkeypatch):

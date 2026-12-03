@@ -15,6 +15,12 @@ import matrix_sdk_python as sdk
 
 from .client import MatrixClient, MatrixError, _store_lock
 
+_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# A letter isn't reused this long after its request ends, so late replies stay unrouted.
+_LETTER_COOLDOWN_SECONDS = 3600
+_BRACKETED_TAG = re.compile(r"^\[([0-9a-f]{12}|[A-Za-z])\]\s*")
+_BARE_TAG = re.compile(r"^([A-Za-z])\s+(?=\S)")
+
 
 @contextmanager
 def _database(client: MatrixClient):
@@ -29,7 +35,7 @@ def _database(client: MatrixClient):
                 id TEXT PRIMARY KEY, session TEXT, room TEXT NOT NULL,
                 owner TEXT NOT NULL, body TEXT NOT NULL, deadline REAL NOT NULL,
                 sent INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 1,
-                duration REAL NOT NULL, result TEXT, error TEXT
+                duration REAL NOT NULL, result TEXT, error TEXT, label TEXT
             );
             CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, cursor TEXT, error TEXT);
             CREATE TABLE IF NOT EXISTS polling (id INTEGER PRIMARY KEY, at REAL NOT NULL);
@@ -41,6 +47,15 @@ def _database(client: MatrixClient):
                 since REAL NOT NULL DEFAULT 0, stalls INTEGER NOT NULL DEFAULT 0
             );
         """)
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(requests)")}
+        if "label" not in columns:
+            try:
+                connection.execute("ALTER TABLE requests ADD COLUMN label TEXT")
+                connection.commit()
+            except sqlite3.OperationalError as exc:
+                # Another process may have upgraded the queue at the same time.
+                if "duplicate column" not in str(exc).lower():
+                    raise
         yield connection
     except (OSError, sqlite3.Error) as exc:
         raise MatrixError("Cannot access the shared Matrix reply queue.") from exc
@@ -66,18 +81,83 @@ def _consume(db: sqlite3.Connection, event_id: str) -> bool:
     return bool(inserted)
 
 
+def _next_label(db: sqlite3.Connection, exclude: str | None = None) -> str:
+    """The first letter that's free and cooled down, or else the longest-idle free letter."""
+    now = time.time()
+    rows = db.execute(
+        "SELECT label, MAX(deadline) AS until, "
+        "MAX(result IS NULL AND deadline > ?) AS active "
+        "FROM requests WHERE label IS NOT NULL AND id IS NOT ? GROUP BY label",
+        (now, exclude),
+    ).fetchall()
+    used = {row["label"]: row for row in rows}
+    for letter in _LETTERS:
+        row = used.get(letter)
+        if row is None or (not row["active"] and row["until"] <= now - _LETTER_COOLDOWN_SECONDS):
+            return letter
+    idle = [letter for letter in _LETTERS if not used[letter]["active"]]
+    if not idle:
+        raise MatrixError(
+            "All 26 reply letters are in use.", 409, "Wait until an agent stops waiting."
+        )
+    return min(idle, key=lambda letter: used[letter]["until"])
+
+
 def _record_anchors(
-    client: MatrixClient, db: sqlite3.Connection, messages: list[dict[str, Any]]
+    client: MatrixClient, db: sqlite3.Connection, room_id: str,
+    messages: list[dict[str, Any]],
 ) -> None:
     for message in messages:
         body = message.get("body")
-        tag = re.match(r"^\[([0-9a-f]{12})\]", body) if isinstance(body, str) else None
-        if message.get("sender") == client.user_id and tag:
-            db.execute(
-                "INSERT OR IGNORE INTO anchors (event, route) VALUES (?, ?)",
-                (message["event_id"], tag[1]),
-            )
+        tag = re.match(r"^\[([0-9a-f]{12}|[A-Z])\]", body) if isinstance(body, str) else None
+        if message.get("sender") != client.user_id or not tag:
+            continue
+        route = tag[1]
+        if len(route) == 1:
+            row = db.execute(
+                "SELECT id FROM requests WHERE room = ? AND label = ? ORDER BY rowid DESC LIMIT 1",
+                (room_id, route),
+            ).fetchone()
+            if row is None:
+                continue
+            route = row["id"]
+        db.execute(
+            "INSERT OR IGNORE INTO anchors (event, route) VALUES (?, ?)",
+            (message["event_id"], route),
+        )
     db.commit()
+
+
+def _reply_hint(row: sqlite3.Row) -> str:
+    # Requests queued before letters existed keep their bracketed route ID.
+    tag = row["label"] or f'[{row["id"]}]'
+    return f'"{tag} your answer"'
+
+
+def _reply_target(
+    db: sqlite3.Connection, body: str, sender: str, waiting: list[sqlite3.Row],
+    replied_route: str | None,
+) -> tuple[str | None, str, bool]:
+    """Resolve a reply's route, the answer text, and whether it addressed a route."""
+    explicit = _BRACKETED_TAG.match(body)
+    tag = explicit or (None if replied_route else _BARE_TAG.match(body))
+    if not tag:
+        return replied_route, body, False
+    route = tag[1]
+    if len(route) == 1:
+        letter = route.upper()
+        target = next((row["id"] for row in waiting if row["label"] == letter), None)
+        if target is None and not explicit:
+            # A bare leading word like "I" is text unless that agent recently waited.
+            recent = db.execute(
+                "SELECT 1 FROM requests WHERE room = ? AND owner = ? AND label = ? "
+                "AND deadline > ?",
+                (waiting[0]["room"], sender, letter, time.time() - _LETTER_COOLDOWN_SECONDS),
+            ).fetchone()
+            if not recent:
+                return None, body, False
+        route = target or f"expired:{letter}"
+    return route, body[tag.end():], True
 
 
 async def _route(
@@ -111,13 +191,14 @@ async def _route(
         # Remove Matrix's plain-text reply fallback before reading a tag.
         if body.startswith("> ") and "\n\n" in body:
             body = body.split("\n\n", 1)[1]
-        tag = re.match(r"^\[([0-9a-f]{12})\]\s*", body)
         reply_to = db.execute(
             "SELECT route FROM anchors WHERE event = ?",
             (message.get("in_reply_to"),),
         ).fetchone()
-        target = tag[1] if tag else reply_to["route"] if reply_to else None
-        if message.get("in_reply_to") and not reply_to and not tag:
+        target, answer, tagged = _reply_target(
+            db, body, message["sender"], waiting, reply_to["route"] if reply_to else None
+        )
+        if message.get("in_reply_to") and not reply_to and not tagged:
             continue
         targets = [row for row in waiting if row["id"] == target] if target else list(waiting)
         targets = [row for row in targets if row["owner"] == message["sender"]]
@@ -135,13 +216,13 @@ async def _route(
                 if inserted:
                     await client._send_text(
                         room,
-                        "Several agents are waiting. Please prefix your reply "
-                        "with its report/question tag: "
-                        + ", ".join(f'[{row["id"]}]' for row in targets),
+                        "Several agents are waiting. Start your reply with the "
+                        f"agent's letter and a space, for example {_reply_hint(targets[0])}. "
+                        "Waiting: "
+                        + ", ".join(row["label"] or f'[{row["id"]}]' for row in targets),
                     )
             continue
         row = targets[0]
-        answer = body[tag.end():] if tag else body
         if answer.strip():
             routed.setdefault(row["id"], []).append({**message, "body": answer})
             db.execute(
@@ -167,9 +248,8 @@ async def _send_pending(
         try:
             await client._send_text(
                 room,
-                f'[{row["id"]}] {row["body"]}\n\n'
-                f'Use Matrix Reply, or prefix your message with [{row["id"]}]. '
-                "Address a specific agent when several are waiting.",
+                f'[{row["label"] or row["id"]}] {row["body"]}\n\n'
+                f"Reply with {_reply_hint(row)}, or use Matrix Reply.",
             )
         except (MatrixError, sdk.ClientError, sdk.RoomError, sdk.InternalError) as exc:
             error = exc if isinstance(exc, MatrixError) else client._sdk_error(exc)
@@ -229,7 +309,7 @@ async def _poll(
                     messages, newest = await client._messages_after(
                         room, room_id, cursor if waiting else None
                     )
-                    _record_anchors(client, db, messages)
+                    _record_anchors(client, db, room_id, messages)
                     cursor, decryption_error = await _route(
                         client, db, room, messages, waiting, cursor
                     )
@@ -275,10 +355,17 @@ async def wait_for_reply(
                 raise MatrixError("Unknown reply route for this room and owner.", 404)
             if previous["deadline"] > time.time() and previous["result"] is None:
                 raise MatrixError("This question already has an active waiter.", 409)
+            label = previous["label"]
+            if not label or db.execute(
+                "SELECT 1 FROM requests WHERE label = ? AND id != ? "
+                "AND result IS NULL AND deadline > ?",
+                (label, route, time.time()),
+            ).fetchone():
+                label = _next_label(db, exclude=route)
             db.execute(
                 "UPDATE requests SET body = ?, deadline = ?, duration = ?, "
-                "pending = 1, error = NULL WHERE id = ?",
-                (body, time.time() + max(60, timeout_seconds), timeout_seconds, route),
+                "pending = 1, error = NULL, label = ? WHERE id = ?",
+                (body, time.time() + max(60, timeout_seconds), timeout_seconds, label, route),
             )
         else:
             if session and db.execute(
@@ -287,10 +374,10 @@ async def wait_for_reply(
             ).fetchone():
                 raise MatrixError("This session already has an active follow-up window.", 409)
             db.execute(
-                "INSERT INTO requests (id, session, room, owner, body, deadline, duration) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO requests (id, session, room, owner, body, deadline, duration, label) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (route, session, room_id, client.owner, body,
-                 time.time() + max(60, timeout_seconds), timeout_seconds),
+                 time.time() + max(60, timeout_seconds), timeout_seconds, _next_label(db)),
             )
         db.commit()
         started = time.monotonic()
@@ -479,7 +566,7 @@ async def _listen_room(
                 ready = messages[:index]
                 break
     stalled = len(ready) < len(messages)
-    _record_anchors(client, db, ready)
+    _record_anchors(client, db, room_id, ready)
     waiting = db.execute(
         "SELECT * FROM requests WHERE room = ? AND sent = 1 AND result IS NULL AND deadline > ?",
         (room_id, time.time()),
