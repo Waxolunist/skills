@@ -2,7 +2,7 @@
   "name": "matrix-away",
   "displayName": "Matrix Away Mode",
   "description": "Switch for the matrix skill's away mode in the status bar, the Agents window title bar and the chat input. While you're away, it listens to all Matrix rooms, routes replies to waiting agents and starts a Copilot CLI agent for every other message.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "waxolunist",
   "license": "MIT",
   "repository": {
@@ -33,13 +33,15 @@
       {
         "command": "matrixAway.toggle",
         "title": "Toggle Away Mode",
-        "category": "Matrix"
+        "category": "Matrix",
+        "enablement": "!matrixAway.isBusy"
       },
       {
         "command": "matrixAway.turnOn",
         "title": "Turn Away Mode On",
         "shortTitle": "Available",
         "category": "Matrix",
+        "enablement": "!matrixAway.isBusy",
         "icon": "$(bell)"
       },
       {
@@ -47,30 +49,53 @@
         "title": "Turn Away Mode Off",
         "shortTitle": "Away",
         "category": "Matrix",
+        "enablement": "!matrixAway.isBusy",
         "icon": "$(bell-dot)"
+      },
+      {
+        "command": "matrixAway.changing",
+        "title": "Changing Away Mode…",
+        "category": "Matrix",
+        "enablement": "false",
+        "icon": "$(sync~spin)"
       }
     ],
     "menus": {
       "agents/titleBar": [
         {
           "command": "matrixAway.turnOn",
-          "when": "!matrixAway.isAway",
+          "when": "!matrixAway.isAway && !matrixAway.isBusy",
           "group": "navigation"
         },
         {
           "command": "matrixAway.turnOff",
-          "when": "matrixAway.isAway",
+          "when": "matrixAway.isAway && !matrixAway.isBusy",
+          "group": "navigation"
+        },
+        {
+          "command": "matrixAway.changing",
+          "when": "matrixAway.isBusy",
           "group": "navigation"
         }
       ],
       "chat/input/status": [
         {
           "command": "matrixAway.turnOn",
-          "when": "!matrixAway.isAway"
+          "when": "!matrixAway.isAway && !matrixAway.isBusy"
         },
         {
           "command": "matrixAway.turnOff",
-          "when": "matrixAway.isAway"
+          "when": "matrixAway.isAway && !matrixAway.isBusy"
+        },
+        {
+          "command": "matrixAway.changing",
+          "when": "matrixAway.isBusy"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "matrixAway.changing",
+          "when": "false"
         }
       ]
     },

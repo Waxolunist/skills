@@ -8,6 +8,8 @@ new message (see [Room listener](#room-listener)).
 
 - **Available** (bell icon): away mode is off. Click to turn it on.
 - **Away** (highlighted bell icon): away mode is on. Click to turn it off.
+- **Changing Away Mode…** (sync indicator): the change is still running.
+  The switch is disabled until it finishes, including while you pick a room.
 
 The switch runs the skill's own `away on` and `away off` commands, and it reads
 `~/.config/matrix/away.json` (or `$XDG_CONFIG_HOME/matrix/away.json`), so every

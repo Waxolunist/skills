@@ -69,6 +69,7 @@ function render(): void {
     return;
   }
   const state = readState();
+  item.command = "matrixAway.toggle";
   // Drives the title bar and chat input buttons, which only exist as menu items.
   void vscode.commands.executeCommand("setContext", "matrixAway.isAway", state.away);
   const tooltip = new vscode.MarkdownString();
@@ -132,7 +133,10 @@ async function withBusy(label: string, action: () => Promise<void>): Promise<voi
   }
   busy = true;
   item.text = `$(sync~spin) ${label}`;
+  item.tooltip = label;
+  item.command = undefined;
   try {
+    await vscode.commands.executeCommand("setContext", "matrixAway.isBusy", true);
     await action();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -143,6 +147,7 @@ async function withBusy(label: string, action: () => Promise<void>): Promise<voi
   } finally {
     busy = false;
     refresh();
+    await vscode.commands.executeCommand("setContext", "matrixAway.isBusy", false);
   }
 }
 
