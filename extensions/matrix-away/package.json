@@ -1,7 +1,7 @@
 {
   "name": "matrix-away",
   "displayName": "Matrix Away Mode",
-  "description": "Switch for the matrix skill's away mode in the status bar, the Agents window title bar and the chat input. While you're away, it listens to all Matrix rooms, routes replies to waiting agents and starts a Copilot CLI agent for every other message.",
+  "description": "Switch for the matrix skill's away mode in the status bar, the Agents window title bar and the chat input. While you're away, it listens to all Matrix rooms, routes replies to waiting agents and starts a Copilot CLI or Claude Code agent for every other message.",
   "version": "0.3.2",
   "publisher": "waxolunist",
   "license": "MIT",
@@ -129,10 +129,28 @@
           "default": "",
           "markdownDescription": "Working folder for agents started by Matrix messages while away mode is on. When empty, the first workspace folder of the window that runs the listener."
         },
+        "matrixAway.agent": {
+          "type": "string",
+          "enum": [
+            "copilot",
+            "claude"
+          ],
+          "enumDescriptions": [
+            "GitHub Copilot CLI: `copilot -p <prompt> --allow-all --no-ask-user`",
+            "Claude Code: `claude -p <prompt> --dangerously-skip-permissions`"
+          ],
+          "default": "copilot",
+          "markdownDescription": "Agent CLI started for each Matrix message while away mode is on."
+        },
         "matrixAway.copilotPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Copilot CLI executable used to start agents. When empty, `copilot` from `PATH`."
+          "markdownDescription": "Copilot CLI executable, used when `#matrixAway.agent#` is `copilot`. When empty, `copilot` from `PATH`."
+        },
+        "matrixAway.claudePath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Claude Code executable, used when `#matrixAway.agent#` is `claude`. When empty, `claude` from `PATH`."
         },
         "matrixAway.maxConcurrentAgents": {
           "type": "number",

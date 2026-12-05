@@ -3,8 +3,8 @@
 A switch for the [matrix skill](https://github.com/Waxolunist/skills/blob/main/skills/matrix/SKILL.md)'s away
 mode. When away mode is on, agents send their questions to a Matrix room and
 wait for your reply instead of asking in chat. While it's on, the extension
-also listens to all your Matrix rooms and starts a Copilot CLI agent for each
-new message (see [Room listener](#room-listener)).
+also listens to all your Matrix rooms and starts a Copilot CLI or Claude Code
+agent for each new message (see [Room listener](#room-listener)).
 
 - **Available** (bell icon): away mode is off. Click to turn it on.
 - **Away** (highlighted bell icon): away mode is on. Click to turn it off.
@@ -46,9 +46,16 @@ closes. The listener stops when away mode is turned off or VS Code closes.
 - Your replies to waiting questions and completion reports go to the waiting
   agents, as before.
 - Every other new text message, from anyone in a joined room, starts a
-  headless agent: `copilot -p <message> --allow-all --no-ask-user`. The agent
-  works in `matrixAway.agentFolder` and reports back to the same room with
-  `message finish`. If it fails, the extension posts a short notice there.
+  headless agent with all tools allowed. `matrixAway.agent` picks the CLI:
+
+  | `matrixAway.agent` | Command |
+  | --- | --- |
+  | `copilot` (default) | `copilot -p <message> --allow-all --no-ask-user` |
+  | `claude` | `claude -p <message> --dangerously-skip-permissions --disallowedTools AskUserQuestion` |
+
+  The agent works in `matrixAway.agentFolder` and reports back to the same
+  room with `message finish`. If it fails, the extension posts a short notice
+  there.
 - At most `matrixAway.maxConcurrentAgents` agents run at once; further
   messages wait in a queue. Queued messages are lost when VS Code closes.
 - Agents keep running when VS Code closes. Their output is saved in the
@@ -56,14 +63,15 @@ closes. The listener stops when away mode is turned off or VS Code closes.
   Away** output channel lists each start and its log file.
 
 > [!WARNING]
-> `--allow-all` lets the agent run any tool, command or file change without
+> `--allow-all` and `--dangerously-skip-permissions` let the agent run any tool, command or file change without
 > asking. Anyone who can invite your account to a room, or write in a room it
 > has joined, can make an agent do that on your computer. Use a Matrix account
 > that only trusted people can reach, and point `matrixAway.agentFolder` at a
 > folder you can afford to have changed.
 
-The Copilot CLI must be installed and signed in, and your Copilot plan or
-organization policy must allow it.
+The chosen CLI must be installed and signed in. For Copilot, your Copilot plan
+or organization policy must allow the CLI. For Claude Code, an organization
+policy that disables `--dangerously-skip-permissions` makes every agent fail.
 
 ## Requirements
 
@@ -83,7 +91,9 @@ organization policy must allow it.
 | `matrixAway.pythonPath` | empty | Python to run the CLI. Empty: `python` on Windows, `python3` elsewhere |
 | `matrixAway.cliPath` | empty | The skill's `scripts/matrix`. Empty: `~/.agents/skills/matrix/scripts/matrix` |
 | `matrixAway.agentFolder` | empty | Working folder for agents started by messages. Empty: the first workspace folder of the window running the listener |
+| `matrixAway.agent` | `copilot` | Agent CLI started for messages: `copilot` or `claude` |
 | `matrixAway.copilotPath` | empty | Copilot CLI executable. Empty: `copilot` from `PATH` |
+| `matrixAway.claudePath` | empty | Claude Code executable. Empty: `claude` from `PATH` |
 | `matrixAway.maxConcurrentAgents` | `3` | Agents running at the same time (1-20) |
 
 ## Limits

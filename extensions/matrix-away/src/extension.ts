@@ -4,7 +4,17 @@ import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
 import * as vscode from "vscode";
-import { ListenerEvent, MatrixMessage, agentName, buildCopilotArgs, isListenerElsewhere, parseListenerLine, toMessage } from "./agents";
+import {
+  AGENT_CLIS,
+  ListenerEvent,
+  MatrixMessage,
+  agentName,
+  buildAgentArgs,
+  isListenerElsewhere,
+  parseListenerLine,
+  toAgentCli,
+  toMessage,
+} from "./agents";
 import { AwayState, CliError, awayFilePath, defaultCliPath, parseAwayState, parseCliOutput } from "./state";
 
 // The first run may create the skill's virtual environment, which takes a while.
@@ -326,7 +336,7 @@ function startQueuedAgents(): void {
   }
 }
 
-/** Starts a headless Copilot CLI session with all tools allowed; it keeps running if VS Code closes. */
+/** Starts a headless Copilot CLI or Claude Code session with all tools allowed; it keeps running if VS Code closes. */
 function startAgent(message: MatrixMessage): void {
   const config = vscode.workspace.getConfiguration("matrixAway");
   const folder = config.get<string>("agentFolder", "").trim() || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -336,27 +346,29 @@ function startAgent(message: MatrixMessage): void {
     void vscode.window.showWarningMessage(`Matrix away mode: ${text}`);
     return;
   }
-  const copilot = config.get<string>("copilotPath", "").trim() || "copilot";
+  const cli = toAgentCli(config.get<string>("agent", "copilot"));
+  const { executable: defaultExecutable, pathSetting } = AGENT_CLIS[cli];
+  const executable = config.get<string>(pathSetting, "").trim() || defaultExecutable;
   const sessionId = randomUUID();
   fs.mkdirSync(agentLogDir, { recursive: true });
   const logFile = path.join(agentLogDir, `${sessionId}.log`);
   const fd = fs.openSync(logFile, "a");
   let child: ChildProcess;
   try {
-    child = spawn(copilot, buildCopilotArgs(message, sessionId), {
+    child = spawn(executable, buildAgentArgs(cli, message, sessionId), {
       cwd: folder,
       detached: true,
       windowsHide: true,
       stdio: ["ignore", fd, fd],
     });
   } catch (error) {
-    log(`Couldn't start ${copilot}: ${error instanceof Error ? error.message : String(error)}. Set matrixAway.copilotPath.`);
+    log(`Couldn't start ${executable}: ${error instanceof Error ? error.message : String(error)}. Set matrixAway.${pathSetting}.`);
     return;
   } finally {
     fs.closeSync(fd);
   }
   runningAgents++;
-  log(`Started "${agentName(message)}" (session ${sessionId}) in ${folder}. Log: ${logFile}`);
+  log(`Started ${AGENT_CLIS[cli].label} agent "${agentName(message)}" (session ${sessionId}) in ${folder}. Log: ${logFile}`);
   let finished = false;
   const finish = (text: string, failed: boolean) => {
     if (finished) {
@@ -371,7 +383,7 @@ function startAgent(message: MatrixMessage): void {
     startQueuedAgents();
   };
   child.on("error", (error) =>
-    finish(`Couldn't start ${copilot} for session ${sessionId}: ${error.message}. Set matrixAway.copilotPath.`, true),
+    finish(`Couldn't start ${executable} for session ${sessionId}: ${error.message}. Set matrixAway.${pathSetting}.`, true),
   );
   child.on("exit", (code) => finish(`Agent session ${sessionId} ended with exit code ${code}.`, code !== 0));
   child.unref();

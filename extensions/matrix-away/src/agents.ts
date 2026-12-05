@@ -84,15 +84,35 @@ export function buildAgentPrompt(message: MatrixMessage, sessionId: string): str
   ].join("\n");
 }
 
-export function buildCopilotArgs(message: MatrixMessage, sessionId: string): string[] {
-  return [
-    "-p",
-    buildAgentPrompt(message, sessionId),
-    "--allow-all",
-    "--no-ask-user",
-    "--session-id",
-    sessionId,
-    "--name",
-    agentName(message),
-  ];
+/** The coding-agent CLIs the extension can start for a Matrix message. */
+export type AgentCli = "copilot" | "claude";
+
+export const AGENT_CLIS: Record<AgentCli, { label: string; executable: string; pathSetting: string }> = {
+  copilot: { label: "Copilot CLI", executable: "copilot", pathSetting: "copilotPath" },
+  claude: { label: "Claude Code", executable: "claude", pathSetting: "claudePath" },
+};
+
+export function toAgentCli(value: unknown): AgentCli {
+  return value === "claude" ? "claude" : "copilot";
+}
+
+/** Arguments for a headless run with all tools allowed and no questions in the terminal. */
+export function buildAgentArgs(cli: AgentCli, message: MatrixMessage, sessionId: string): string[] {
+  const prompt = buildAgentPrompt(message, sessionId);
+  const name = agentName(message);
+  if (cli === "claude") {
+    return [
+      "-p",
+      prompt,
+      "--dangerously-skip-permissions",
+      // Nobody can answer AskUserQuestion in print mode; the agent asks over Matrix instead.
+      "--disallowedTools",
+      "AskUserQuestion",
+      "--session-id",
+      sessionId,
+      "--name",
+      name,
+    ];
+  }
+  return ["-p", prompt, "--allow-all", "--no-ask-user", "--session-id", sessionId, "--name", name];
 }
