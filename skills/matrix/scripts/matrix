@@ -11,6 +11,11 @@ import version_guard
 
 version_guard.require("matrix")
 
+# Python versions with prebuilt matrix-sdk-python wheels for the pinned
+# release in requirements.txt, newest first. Other versions would need a
+# Rust toolchain to build it, so the venv is built with one of these instead.
+WHEEL_PYTHONS = ((3, 14), (3, 13), (3, 12), (3, 11), (3, 10))
+
 
 def _deps_available():
     import importlib
@@ -36,6 +41,8 @@ def _pip_install(python_exe):
             "install",
             "--quiet",
             "--disable-pip-version-check",
+            "--only-binary",
+            "matrix-sdk-python",
             "-r",
             os.path.join(SCRIPT_DIR, "requirements.txt"),
         ],
@@ -43,7 +50,7 @@ def _pip_install(python_exe):
     )
 
 
-def _venv_dir(venv_bootstrap):
+def _venv_dir(venv_bootstrap, tag=None):
     root = os.environ.get("MATRIX_CLI_VENV_ROOT")
     if not root:
         if os.name == "nt":
@@ -53,7 +60,7 @@ def _venv_dir(venv_bootstrap):
                 os.path.expanduser("~"), ".cache"
             )
         root = os.path.join(base, "matrix-skill", "venvs")
-    return os.path.join(root, "matrix-" + venv_bootstrap.platform_tag())
+    return os.path.join(root, "matrix-" + (tag or venv_bootstrap.platform_tag()))
 
 
 def _bootstrap():
@@ -71,7 +78,10 @@ def _bootstrap():
 
     import venv_bootstrap
 
-    venv_dir = _venv_dir(venv_bootstrap)
+    # The venv is keyed by the launching interpreter, which may differ from
+    # the one inside the venv; the launcher passes its tag down on re-exec.
+    tag = os.environ.get("MATRIX_CLI_VENV_TAG") or venv_bootstrap.platform_tag()
+    venv_dir = _venv_dir(venv_bootstrap, tag)
     venv_python = venv_bootstrap.venv_python(venv_dir)
     requirements = os.path.join(SCRIPT_DIR, "requirements.txt")
     if os.environ.get("MATRIX_CLI_BOOTSTRAPPED") == "1":
@@ -79,12 +89,28 @@ def _bootstrap():
         if not _deps_available():
             sys.stderr.write("matrix: dependencies are unavailable after installation.\n")
             sys.exit(1)
-        venv_bootstrap.mark_healthy(venv_dir, requirements)
+        venv_bootstrap.mark_healthy(venv_dir, requirements, tag)
         return
     if not venv_bootstrap.is_venv_healthy(venv_dir, requirements):
-        venv_bootstrap.rebuild_venv(venv_dir, requirements, "matrix", _pip_install)
+        base_python = None
+        if sys.version_info[:2] not in WHEEL_PYTHONS:
+            supported = ", ".join("%d.%d" % v for v in reversed(WHEEL_PYTHONS))
+            sys.stderr.write(
+                "matrix: Python %d.%d has no prebuilt matrix-sdk-python package; "
+                "looking for Python %s...\n" % (sys.version_info[0], sys.version_info[1], supported)
+            )
+            base_python = venv_bootstrap.find_python(WHEEL_PYTHONS, "matrix")
+            if base_python is None:
+                sys.stderr.write(
+                    "matrix: no supported Python found. Install Python %s "
+                    "(e.g. 'brew install python@3.14', 'winget install Python.Python.3.14' "
+                    "or 'uv python install 3.14') and re-run, or run this script "
+                    "with that Python.\n" % supported
+                )
+                sys.exit(1)
+        venv_bootstrap.rebuild_venv(venv_dir, requirements, "matrix", _pip_install, base_python)
 
-    env = dict(os.environ, MATRIX_CLI_BOOTSTRAPPED="1")
+    env = dict(os.environ, MATRIX_CLI_BOOTSTRAPPED="1", MATRIX_CLI_VENV_TAG=tag)
     argv = [venv_python, os.path.abspath(__file__)] + sys.argv[1:]
     if os.name == "nt":
         import subprocess

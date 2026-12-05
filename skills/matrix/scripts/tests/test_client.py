@@ -297,3 +297,43 @@ def test_cli_usage_errors_are_json(tmp_path):
     assert result.returncode == 1
     assert json.loads(result.stdout)["status"] == 400
     assert result.stderr == ""
+
+
+def test_find_python_returns_none_without_candidates(monkeypatch):
+    import venv_bootstrap
+
+    monkeypatch.setattr(venv_bootstrap.shutil, "which", lambda name: None)
+    assert venv_bootstrap.find_python(((3, 14),), "matrix") is None
+
+
+def test_find_python_skips_wrong_version(monkeypatch):
+    import venv_bootstrap
+
+    monkeypatch.setattr(
+        venv_bootstrap.shutil,
+        "which",
+        lambda name: sys.executable if name.startswith("python") else None,
+    )
+    other = (sys.version_info[0], sys.version_info[1] + 1)
+    assert venv_bootstrap.find_python((other,), "matrix") is None
+
+
+def test_find_python_accepts_matching_interpreter(monkeypatch):
+    import venv_bootstrap
+
+    monkeypatch.setattr(
+        venv_bootstrap.shutil,
+        "which",
+        lambda name: sys.executable if name.startswith("python") else None,
+    )
+    assert venv_bootstrap.find_python((sys.version_info[:2],), "matrix") == [sys.executable]
+
+
+def test_venv_dir_uses_launcher_tag(monkeypatch, tmp_path):
+    scripts = Path(__file__).resolve().parents[1]
+    script = runpy.run_path(str(scripts / "matrix"))
+    import venv_bootstrap
+
+    monkeypatch.setenv("MATRIX_CLI_VENV_ROOT", str(tmp_path))
+    path = Path(script["_venv_dir"](venv_bootstrap, "linux-x86_64-py3.15"))
+    assert path == tmp_path / "matrix-linux-x86_64-py3.15"

@@ -152,10 +152,13 @@ code --install-extension matrix-away-0.3.1.vsix
 Or download the prebuilt VSIX from the
 [matrix-away 0.3.1 GitHub Release](https://github.com/Waxolunist/skills/releases/tag/matrix-away-v0.3.1):
 
-```powershell
-gh release download matrix-away-v0.3.1 -R Waxolunist/skills -p *.vsix
+```shell
+gh release download matrix-away-v0.3.1 -R Waxolunist/skills -p matrix-away-0.3.1.vsix
 code --install-extension matrix-away-0.3.1.vsix --force
 ```
+
+The pattern names the file exactly, so it needs no quoting and works the same
+in PowerShell, cmd, bash and zsh.
 
 The Agents window title bar button uses a proposed API. Add
 `"enable-proposed-api": ["waxolunist.matrix-away"]` to `~/.vscode/argv.json`

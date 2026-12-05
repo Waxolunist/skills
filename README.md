@@ -26,7 +26,7 @@ installs, Claude Code plugins, manual installs and troubleshooting.
 
 | Skill | Description | Requirements |
 | --- | --- | --- |
-| [matrix](skills/matrix/SKILL.md) | List joined Matrix rooms, read recent messages and send text in plain or end-to-end encrypted rooms. Away mode: while you're not at the keyboard, the agent asks its questions over Matrix and waits for your reply (5 minutes by default). Includes device login and key-backup recovery. | Python 3.10+ (dependencies install themselves on first run) |
+| [matrix](skills/matrix/SKILL.md) | List joined Matrix rooms, read recent messages and send text in plain or end-to-end encrypted rooms. Away mode: while you're not at the keyboard, the agent asks its questions over Matrix and waits for your reply (5 minutes by default). Includes device login and key-backup recovery. | Python 3.10+ (dependencies install themselves on first run; with Python 3.15+ a 3.10–3.14 interpreter or uv is also needed) |
 
 ## VS Code extensions
 

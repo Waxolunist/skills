@@ -69,7 +69,7 @@ organization policy must allow it.
 
 - The matrix skill installed and set up, including `owner` in
   `~/.config/matrix/config.yaml`
-- Python 3.10+
+- Python 3.10+ (with Python 3.15+, the CLI also needs Python 3.10–3.14 or uv installed; see the matrix skill setup)
 - The away-mode rule in your agent's user instructions (see
   [INSTALL.md](https://github.com/Waxolunist/skills/blob/main/INSTALL.md#global-instructions-for-matrix-away-mode)), so
   agents check the state before asking

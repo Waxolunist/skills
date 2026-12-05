@@ -2,8 +2,14 @@
 
 ## Requirements and configuration
 
-Python 3.10 or later is required; the pinned `matrix-sdk-python` version also
-requires a compatible prebuilt package for the OS and Python version. The entry
+Python 3.10 or later is required to start the CLI. The pinned
+`matrix-sdk-python` release ships prebuilt packages only for Python 3.10–3.14
+and is never built from source (that would need a Rust toolchain). When the CLI
+is started with another version, such as 3.15, it builds its virtual
+environment with a supported Python found through the Windows `py` launcher,
+`python3.14`-style commands on `PATH`, or uv; if only uv is available, uv
+downloads Python 3.14 once. Without any of these it stops and says which
+versions to install. The entry
 script installs its runtime dependencies into `%LOCALAPPDATA%\matrix-skill\venvs`
 on Windows, or `${XDG_CACHE_HOME:-~/.cache}/matrix-skill/venvs` elsewhere.
 Set `MATRIX_CLI_VENV_ROOT` to use a different virtual-environment root.
