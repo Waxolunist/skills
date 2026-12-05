@@ -2,7 +2,7 @@
   "name": "matrix-away",
   "displayName": "Matrix Away Mode",
   "description": "Switch for the matrix skill's away mode in the status bar, the Agents window title bar and the chat input. While you're away, it listens to all Matrix rooms, routes replies to waiting agents and starts a Copilot CLI agent for every other message.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "publisher": "waxolunist",
   "license": "MIT",
   "repository": {
