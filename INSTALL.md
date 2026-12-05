@@ -146,15 +146,15 @@ window title bar. It isn't on the Marketplace; build and install it from a clone
 cd extensions/matrix-away
 npm ci
 npm run package
-code --install-extension matrix-away-0.3.2.vsix
+code --install-extension matrix-away-0.4.0.vsix
 ```
 
 Or download the prebuilt VSIX from the
-[matrix-away 0.3.2 GitHub Release](https://github.com/Waxolunist/skills/releases/tag/matrix-away-v0.3.2):
+[matrix-away 0.4.0 GitHub Release](https://github.com/Waxolunist/skills/releases/tag/matrix-away-v0.4.0):
 
 ```shell
-gh release download matrix-away-v0.3.2 -R Waxolunist/skills -p matrix-away-0.3.2.vsix
-code --install-extension matrix-away-0.3.2.vsix --force
+gh release download matrix-away-v0.4.0 -R Waxolunist/skills -p matrix-away-0.4.0.vsix
+code --install-extension matrix-away-0.4.0.vsix --force
 ```
 
 The pattern names the file exactly, so it needs no quoting and works the same
